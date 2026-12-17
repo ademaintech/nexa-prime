@@ -1,0 +1,57 @@
+name: ARRÊTER l'Oracle
+
+# Le bouton d'arrêt : onglet Actions, « ARRÊTER l'Oracle », « Run workflow ».
+# Coupe les réveils et interrompt ce qui tourne, essais compris.
+# Le même bouton, avec « reprendre », rétablit les réveils.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "arreter = coupe tout maintenant ; reprendre = rétablit les réveils"
+        type: choice
+        options: [arreter, reprendre]
+        default: arreter
+
+permissions:
+  actions: write
+
+jobs:
+  bouton:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Appliquer
+        env:
+          ACTION: ${{ inputs.action }}
+          GH_TOKEN: ${{ github.token }}
+          REVEILS: repos/${{ github.repository }}/actions/workflows/tournoi.yaml
+          LANCEMENTS: repos/${{ github.repository }}/actions/runs
+        run: |
+          etat=$(gh api "$REVEILS" --jq .state)
+          if [ "$ACTION" = "reprendre" ]; then
+            [ "$etat" = "active" ] || gh api -X PUT "$REVEILS/enable"
+            echo "✅ Réveils rétablis. Le bot ne joue que si ORACLE_ACTIF vaut « oui »." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # D'abord couper les réveils, pour que rien de nouveau ne démarre.
+          if [ "$etat" = "active" ]; then
+            gh api -X PUT "$REVEILS/disable"
+          fi
+
+          # Puis interrompre ce qui tourne ou attend.
+          for statut in in_progress queued pending waiting requested; do
+            lancements=$(gh api --paginate "$LANCEMENTS?status=$statut&per_page=100" \
+              --jq '.workflow_runs[] | select(.path | test("/(tournoi|essayer)\\.yaml")) | .id')
+            for id in $lancements; do
+              gh api -X POST "$LANCEMENTS/$id/cancel" > /dev/null \
+                || echo "Le lancement $id était déjà fini."
+            done
+          done
+
+          etat=$(gh api "$REVEILS" --jq .state)
+          if [ "$etat" = "active" ]; then
+            echo "❌ Les réveils n'ont pas pu être coupés. Mets ORACLE_ACTIF à « non »." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "🛑 L'Oracle est arrêté. Plus aucun réveil." | tee -a "$GITHUB_STEP_SUMMARY"

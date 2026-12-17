@@ -1,0 +1,45 @@
+name: Essayer l'Oracle
+
+# Se lance uniquement à la main : onglet Actions, « Run workflow ».
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "essai = rien n'est publié ; repetition = publie dans la zone d'entraînement, sans score"
+        type: choice
+        options: [essai, repetition]
+        default: essai
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oracle-essai
+
+jobs:
+  essai:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.13.1"
+      - name: Installer
+        run: uv sync --python 3.11
+      - name: Vérifier le bot (sans dépense)
+        run: uv run pytest -q -W ignore
+      - name: Lancer
+        run: uv run python main.py --mode "$MODE"
+        env:
+          MODE: ${{ inputs.mode }}
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      - name: Garder les explications
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapports
+          path: rapports/
+          if-no-files-found: ignore
+          retention-days: 30

@@ -1,0 +1,216 @@
+"""
+L'Oracle : un bot de prévision pour les tournois de bots de Metaculus.
+
+Il hérite du modèle officiel (FallTemplateBot2026, bibliothèque
+forecasting-tools, licence MIT) et change quatre choses :
+  1. deux recherches web complémentaires au lieu d'une, avec la recherche
+     native d'Anthropic, couverte par les crédits offerts par Metaculus ;
+  2. un modèle d'IA différent pour chaque estimation ;
+  3. un garde-fou qui rend toute publication impossible en mode essai ;
+  4. un plafond de dépenses (budget.py).
+
+Les consignes données aux modèles sont en anglais, comme les questions.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import logging
+from datetime import datetime, timezone
+
+import litellm
+from forecasting_tools import (
+    FallTemplateBot2026,
+    GeneralLlm,
+    MetaculusClient,
+    MetaculusQuestion,
+    clean_indents,
+)
+
+import reglages
+from budget import LlmPlafonne
+
+logger = logging.getLogger(__name__)
+
+# Le modèle en train d'estimer. Chaque estimation tourne dans sa propre tâche
+# asyncio, donc dans son propre contexte : elles ne se mélangent pas.
+_previsionniste: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "previsionniste", default=None
+)
+
+
+class PublicationInterdite(RuntimeError):
+    """Le bot a tenté de publier alors qu'il est en mode essai."""
+
+
+class ClientLectureSeule(MetaculusClient):
+    """Client Metaculus qui sait lire les questions, mais refuse d'écrire."""
+
+    def _refuser(self, *args, **kwargs):
+        raise PublicationInterdite("Mode essai : rien ne doit être publié.")
+
+    post_question_comment = _refuser
+    post_binary_question_prediction = _refuser
+    post_numeric_question_prediction = _refuser
+    post_multiple_choice_question_prediction = _refuser
+    post_question_link = _refuser
+    delete_question_link = _refuser
+    create_question = _refuser
+    approve_question = _refuser
+    resolve_question = _refuser
+    unresolve_question = _refuser
+    create_bot = _refuser
+    _post_question_prediction = _refuser
+    _post_bulk_forecasts_and_comments = _refuser
+
+
+def declarer_les_prix() -> None:
+    litellm.register_model(
+        {
+            modele: {
+                "input_cost_per_token": entree / 1e6,
+                "output_cost_per_token": sortie / 1e6,
+                "litellm_provider": "openrouter",
+                "mode": "chat",
+            }
+            for modele, (entree, sortie) in reglages.PRIX.items()
+        }
+    )
+
+
+class Oracle(FallTemplateBot2026):
+    _structure_output_validation_samples = 2
+
+    def __init__(self, *, publier: bool = False, **kwargs) -> None:
+        declarer_les_prix()
+        kwargs.setdefault(
+            "metaculus_client",
+            MetaculusClient() if publier else ClientLectureSeule(),
+        )
+        super().__init__(
+            research_reports_per_question=1,
+            predictions_per_research_report=len(reglages.PREVISIONNISTES),
+            publish_reports_to_metaculus=publier,
+            extra_metadata_in_explanation=True,
+            required_successful_predictions=0.5,
+            **kwargs,
+        )
+
+    @classmethod
+    def _llm_config_defaults(cls) -> dict[str, str | GeneralLlm | None]:
+        previsionnistes = {
+            f"forecaster_{i}": LlmPlafonne(
+                model=modele,
+                timeout=300,
+                allowed_tries=2,
+                max_tokens=reglages.MAX_JETONS,
+            )
+            for i, modele in enumerate(reglages.PREVISIONNISTES, start=1)
+        }
+        return {
+            "default": previsionnistes["forecaster_1"],
+            **previsionnistes,
+            "researcher": LlmPlafonne(
+                model=reglages.CHERCHEUR,
+                timeout=120,
+                allowed_tries=2,
+                extra_body=reglages.RECHERCHE_WEB,
+            ),
+            "summarizer": LlmPlafonne(
+                model=reglages.ASSISTANT, timeout=120, allowed_tries=2
+            ),
+            "parser": LlmPlafonne(
+                model=reglages.ASSISTANT, timeout=120, allowed_tries=3
+            ),
+        }
+
+    ############################ Recherche ############################
+
+    async def run_research(self, question: MetaculusQuestion) -> str:
+        chercheur = self.get_llm("researcher", "llm")
+        consignes = {
+            "Latest news and current status": """
+                Find the most recent and relevant news, and the current status of
+                everything the resolution criteria depend on. Give dates and
+                sources. Say clearly if the event already happened or the
+                figure is already known.
+                """,
+            "Base rates, trends and expectations": """
+                Find how often comparable events happened in the past, the
+                historical data or trend for the quantity involved, scheduled
+                dates that matter before the deadline, and what domain experts
+                or financial markets expect. Give numbers, dates and sources.
+                """,
+        }
+        async with self._concurrency_limiter:
+            resultats = await asyncio.gather(
+                *[
+                    chercheur.invoke(self._consigne_recherche(question, consigne))
+                    for consigne in consignes.values()
+                ],
+                return_exceptions=True,
+            )
+
+        sections, erreurs = [], []
+        for titre, resultat in zip(consignes, resultats):
+            if isinstance(resultat, BaseException):
+                erreurs.append(resultat)
+                logger.warning(
+                    f"Recherche « {titre} » en échec : {type(resultat).__name__}"
+                )
+            else:
+                sections.append(f"## {titre}\n{resultat}")
+        if not sections:
+            # Sans aucune information fraîche, mieux vaut réessayer au prochain
+            # réveil que publier une estimation à l'aveugle.
+            raise RuntimeError("Les deux recherches web ont échoué") from erreurs[0]
+        return "\n\n".join(sections)
+
+    @staticmethod
+    def _consigne_recherche(question: MetaculusQuestion, consigne: str) -> str:
+        # Assemblé ligne à ligne : les textes des questions contiennent des
+        # retours à la ligne qui casseraient clean_indents.
+        return "\n\n".join(
+            [
+                "You are a research assistant to a professional forecaster.",
+                clean_indents(consigne),
+                "Be concise and factual. Do not give a probability yourself, and do "
+                "not report forecasts from Metaculus or other forecasting "
+                "communities: the forecaster must reach an independent judgement.",
+                f"Today is {datetime.now(timezone.utc):%Y-%m-%d}.",
+                f"Question:\n{question.question_text}",
+                f"Resolution criteria:\n{question.resolution_criteria or ''}",
+                f"Fine print:\n{question.fine_print or ''}",
+            ]
+        )
+
+    ##################### Un modèle par estimation #####################
+
+    async def _make_prediction(self, question: MetaculusQuestion, research: str):
+        if _previsionniste.get() is not None:
+            # Sous-question d'une question conditionnelle : on garde le modèle.
+            return await super()._make_prediction(question, research)
+        carnet = await self._get_notepad(question)
+        rang = carnet.note_entries.get("rang", 0)
+        carnet.note_entries["rang"] = rang + 1
+        nom = f"forecaster_{rang % len(reglages.PREVISIONNISTES) + 1}"
+        jeton = _previsionniste.set(nom)
+        try:
+            return await super()._make_prediction(question, research)
+        finally:
+            _previsionniste.reset(jeton)
+
+    def get_llm(self, purpose: str = "default", guarantee_type=None):
+        if purpose == "default":
+            purpose = _previsionniste.get() or purpose
+        return super().get_llm(purpose, guarantee_type)
+
+    async def _multiple_choice_prompt_to_forecast(self, question, prompt):
+        prevision = await super()._multiple_choice_prompt_to_forecast(question, prompt)
+        noms = [o.option_name for o in prevision.prediction_value.predicted_options]
+        if sorted(noms) != sorted(question.options):
+            # On écarte cette estimation seule. Sans ce contrôle, la combinaison
+            # échouerait et les bonnes estimations seraient perdues aussi.
+            raise ValueError(f"Options inattendues : {noms}")
+        return prevision

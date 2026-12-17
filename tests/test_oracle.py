@@ -1,0 +1,458 @@
+"""
+Tests sans réseau : de faux modèles répondent, un faux Metaculus enregistre
+ce qu'on lui envoie. Aucune clé nécessaire, aucune dépense.
+"""
+
+import asyncio
+import inspect
+import json
+import re
+from datetime import datetime, timedelta, timezone
+
+import litellm
+import pytest
+import requests
+from forecasting_tools import (
+    BinaryQuestion,
+    DateQuestion,
+    GeneralLlm,
+    MetaculusClient,
+    MultipleChoiceQuestion,
+    NumericQuestion,
+)
+
+import budget
+import main
+import oracle
+import reglages
+
+CLAUDE, GPT, GEMINI = reglages.PREVISIONNISTES
+DEMAIN = datetime.now(timezone.utc) + timedelta(days=1)
+
+
+def question_binaire(numero=1, **champs):
+    return BinaryQuestion(
+        question_text=f"Will it rain? ({numero})",
+        resolution_criteria="Resolves Yes\nif it rains.",
+        fine_print="None",
+        id_of_post=numero,
+        id_of_question=1000 + numero,
+        page_url=f"https://www.metaculus.com/questions/{numero}",
+        **{"close_time": DEMAIN, **champs},
+    )
+
+
+def question_choix():
+    return MultipleChoiceQuestion(
+        question_text="Who wins?",
+        options=["Blue", "Red"],
+        id_of_post=2,
+        id_of_question=1002,
+        page_url="https://www.metaculus.com/questions/2",
+    )
+
+
+def question_nombre():
+    return NumericQuestion(
+        question_text="How many?",
+        lower_bound=0,
+        upper_bound=100,
+        open_lower_bound=False,
+        open_upper_bound=True,
+        id_of_post=3,
+        id_of_question=1003,
+        page_url="https://www.metaculus.com/questions/3",
+    )
+
+
+def question_date():
+    return DateQuestion(
+        question_text="When?",
+        lower_bound=datetime(2027, 1, 1, tzinfo=timezone.utc),
+        upper_bound=datetime(2028, 1, 1, tzinfo=timezone.utc),
+        open_lower_bound=False,
+        open_upper_bound=True,
+        id_of_post=4,
+        id_of_question=1004,
+        page_url="https://www.metaculus.com/questions/4",
+    )
+
+
+class FauxMonde:
+    """Remplace les modèles d'IA et l'API de Metaculus."""
+
+    def __init__(self):
+        self.appels = []  # (modèle, consigne)
+        self.envois = []  # (adresse, contenu)
+        self.pannes = set()  # modèles en panne
+        self.probabilites = {CLAUDE: 20, GPT: 30, GEMINI: 70}
+        self.mauvaises_options = set()
+        # Ce que répond le compteur d'OpenRouter.
+        self.compteur = {"usage": 1.5, "limit_remaining": 38.5}
+        self.statut_compteur = 200
+
+    async def repondre(self, llm, consigne):
+        self.appels.append((llm.model, consigne))
+        if llm.model in self.pannes:
+            raise RuntimeError("panne simulée")
+        return await litellm.acompletion(
+            model=llm.model,
+            messages=[{"role": "user", "content": consigne}],
+            mock_response=self._texte(llm.model, consigne),
+        )
+
+    def _texte(self, modele, consigne):
+        if modele == reglages.CHERCHEUR:
+            return "Some news, 2026-12-01."
+        if "convert text into structured data" in consigne:
+            texte = re.search(r"START TEXT(.*)END TEXT", consigne, re.S).group(1)
+            return texte[texte.index("JSON:") + 5 : texte.rindex("<><>")].strip(" <>\n")
+        if modele == reglages.ASSISTANT:
+            return "A summary."
+        if "Percentile 10: YYYY" in consigne:
+            valeurs = [
+                {"percentile": p, "value": f"2027-0{m}-01T00:00:00Z"}
+                for p, m in zip((0.1, 0.2, 0.4, 0.6, 0.8, 0.9), (2, 3, 4, 5, 6, 7))
+            ]
+            return "JSON:" + json.dumps(valeurs)
+        if "Percentile 10: XX" in consigne:
+            decalage = {CLAUDE: 0, GPT: 5, GEMINI: 10}[modele]
+            valeurs = [
+                {"percentile": p, "value": v + decalage}
+                for p, v in zip((0.1, 0.2, 0.4, 0.6, 0.8, 0.9), (10, 20, 30, 40, 50, 60))
+            ]
+            return "JSON:" + json.dumps(valeurs)
+        p = self.probabilites[modele] / 100
+        if "Option_A" in consigne:
+            noms = ["Blue", "Green" if modele in self.mauvaises_options else "Red"]
+            options = [
+                {"option_name": nom, "probability": x}
+                for nom, x in zip(noms, (p, round(1 - p, 2)))
+            ]
+            return "JSON:" + json.dumps({"predicted_options": options})
+        return "JSON:" + json.dumps({"prediction_in_decimal": p})
+
+    def obtenir(self, adresse, headers=None, **_):
+        assert adresse == budget.ADRESSE, "lecture réseau inattendue"
+        assert headers == {"Authorization": "Bearer faux"}
+        reponse = requests.Response()
+        reponse.status_code = self.statut_compteur
+        reponse._content = json.dumps({"data": self.compteur}).encode()
+        return reponse
+
+    def poster(self, adresse, json=None, **_):
+        self.envois.append((adresse, json))
+        reponse = requests.Response()
+        reponse.status_code = 201
+        reponse._content = b"{}"
+        return reponse
+
+
+@pytest.fixture
+def monde(monkeypatch, tmp_path):
+    faux = FauxMonde()
+
+    async def faux_appel(self, consigne):
+        return await faux.repondre(self, consigne)
+
+    monkeypatch.setattr(GeneralLlm, "_call_litellm", faux_appel)
+    monkeypatch.setattr(requests, "post", faux.poster)
+    monkeypatch.setattr(requests, "get", faux.obtenir)
+    monkeypatch.setattr(MetaculusClient, "_sleep_between_requests", lambda self: None)
+    monkeypatch.setenv("METACULUS_TOKEN", "faux")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "faux")
+    for nom in ("ORACLE_ACTIF", "ORACLE_TOURNOIS", "GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+        monkeypatch.delenv(nom, raising=False)
+    monkeypatch.chdir(tmp_path)
+    return faux
+
+
+def servir(monkeypatch, par_tournoi):
+    demandes = []
+
+    def lire(self, tournoi, *_, **__):
+        demandes.append(tournoi)
+        resultat = par_tournoi.get(tournoi, [])
+        if isinstance(resultat, Exception):
+            raise resultat
+        return resultat
+
+    monkeypatch.setattr(
+        MetaculusClient, "get_all_open_questions_from_tournament", lire
+    )
+    return demandes
+
+
+def prevoir(question, **options):
+    return asyncio.run(oracle.Oracle(**options).forecast_question(question))
+
+
+# ---------------------------------------------------------------- prévisions
+
+
+def test_trois_modeles_differents_puis_mediane(monde):
+    rapport = prevoir(question_binaire())
+    estimations = [
+        modele
+        for modele, consigne in monde.appels
+        if modele in reglages.PREVISIONNISTES
+    ]
+    assert sorted(estimations) == sorted(reglages.PREVISIONNISTES)
+    assert rapport.prediction == pytest.approx(0.30)
+
+
+def test_deux_recherches_transmises_a_chaque_modele(monde):
+    prevoir(question_binaire())
+    recherches = [c for m, c in monde.appels if m == reglages.CHERCHEUR]
+    assert len(recherches) == 2 and recherches[0] != recherches[1]
+    assert all("Resolves Yes\nif it rains." in c for c in recherches)
+    for modele, consigne in monde.appels:
+        if modele in reglages.PREVISIONNISTES:
+            assert "Latest news" in consigne and "Base rates" in consigne
+
+
+def test_recherche_couverte_par_les_credits_offerts(monde):
+    """Les crédits de Metaculus couvrent OpenAI, Anthropic et Google, avec leur
+    recherche web native, mais ni Perplexity ni Exa."""
+    fabricants = ("openrouter/anthropic/", "openrouter/openai/", "openrouter/google/")
+    modeles = [*reglages.PREVISIONNISTES, reglages.CHERCHEUR, reglages.ASSISTANT]
+    assert all(m.startswith(fabricants) for m in modeles)
+    assert reglages.CHERCHEUR.endswith(":online")
+    chercheur = oracle.Oracle().get_llm("researcher", "llm")
+    assert chercheur.litellm_kwargs["extra_body"] == {
+        "plugins": [{"id": "web", "engine": "native"}]
+    }
+    # Seul le chercheur va sur le web : les autres ne paient pas de recherche.
+    for role in ("forecaster_1", "summarizer", "parser"):
+        llm = oracle.Oracle().get_llm(role, "llm")
+        assert "extra_body" not in llm.litellm_kwargs
+        assert not llm.model.endswith(":online")
+
+
+def test_tous_les_types_de_questions(monde):
+    choix = prevoir(question_choix()).prediction.to_dict()
+    assert choix["Blue"] == pytest.approx(0.40, abs=0.01)
+    nombre = prevoir(question_nombre()).prediction.get_cdf()
+    assert len(nombre) == 201
+    assert len(prevoir(question_date()).prediction.get_cdf()) == 201
+
+
+def test_un_modele_en_panne_ne_bloque_pas(monde):
+    monde.pannes.add(GEMINI)
+    rapport = prevoir(question_binaire())
+    assert rapport.prediction == pytest.approx(0.25)
+    assert len(rapport.errors) == 1
+
+
+def test_deux_modeles_en_panne_pas_de_prevision(monde):
+    monde.pannes |= {GPT, GEMINI}
+    with pytest.raises(Exception, match="successful predictions"):
+        prevoir(question_binaire(), publier=True)
+    assert monde.envois == []
+
+
+def test_recherche_en_panne_pas_de_prevision_a_l_aveugle(monde):
+    monde.pannes.add(reglages.CHERCHEUR)
+    with pytest.raises(Exception, match="recherches web"):
+        prevoir(question_binaire(), publier=True)
+    assert monde.envois == []
+
+
+def test_options_inventees_ecartees(monde):
+    monde.mauvaises_options.add(GEMINI)
+    rapport = prevoir(question_choix())
+    assert rapport.prediction.to_dict()["Blue"] == pytest.approx(0.25, abs=0.01)
+
+
+def test_le_cout_est_estime(monde):
+    assert prevoir(question_binaire()).price_estimate > 0
+
+
+def test_chaque_modele_a_un_prix():
+    modeles = {*reglages.PREVISIONNISTES, reglages.CHERCHEUR, reglages.ASSISTANT}
+    assert modeles <= set(reglages.PRIX)
+
+
+# ---------------------------------------------------------------- publication
+
+
+def test_essai_ne_publie_rien(monde, monkeypatch):
+    demandes = servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
+    assert main.lancer("essai") == 0
+    assert demandes == [reglages.ZONE_ENTRAINEMENT]
+    assert monde.envois == []
+    assert (main.DOSSIER_RAPPORTS / "question-1.md").exists()
+
+
+def test_verrou_sur_toutes_les_fonctions_qui_ecrivent(monde):
+    """Échouera si une mise à jour de la bibliothèque ajoute une écriture."""
+    client = oracle.ClientLectureSeule()
+    ecritures = re.compile(r"requests\.(post|put|patch|delete)\(")
+    lecture_par_post = {"_get_acting_user_forecasts"}
+    noms = [
+        nom
+        for nom, fonction in inspect.getmembers(MetaculusClient, callable)
+        if not nom.startswith("__")
+        and nom not in lecture_par_post
+        and ecritures.search(inspect.getsource(fonction))
+    ]
+    assert "_post_question_prediction" in noms and "post_question_comment" in noms
+    for nom in noms:
+        with pytest.raises(oracle.PublicationInterdite):
+            getattr(client, nom)()
+    assert monde.envois == []
+
+
+@pytest.mark.parametrize("valeur", [None, "", "non", "true"])
+def test_tournoi_en_pause_par_defaut(monde, monkeypatch, valeur):
+    if valeur is not None:
+        monkeypatch.setenv("ORACLE_ACTIF", valeur)
+    demandes = servir(monkeypatch, {})
+    assert main.lancer("tournoi") == 0
+    assert demandes == [] and monde.appels == [] and monde.envois == []
+
+
+def test_tournoi_actif_publie_prevision_et_commentaire(monde, monkeypatch, capsys):
+    monkeypatch.setenv("ORACLE_ACTIF", "oui")
+    monkeypatch.setenv("ORACLE_TOURNOIS", "123, minibench")
+    deja_faite = question_binaire(9, already_forecasted=True)
+    demandes = servir(
+        monkeypatch, {123: [question_binaire(), deja_faite], "minibench": []}
+    )
+    assert main.lancer("tournoi") == 0
+    assert demandes == [123, "minibench"]
+    (adresse_1, prevision), (adresse_2, commentaire) = monde.envois
+    assert adresse_1.endswith("/questions/forecast/")
+    assert prevision[0]["question"] == 1001
+    assert prevision[0]["probability_yes"] == pytest.approx(0.30)
+    assert "comment" in adresse_2
+    assert commentaire["on_post"] == 1 and "30.0%" in commentaire["text"]
+    # La prévision n'apparaît pas dans les journaux publics.
+    assert "30.0%" not in capsys.readouterr().out
+
+
+def test_repetition_publie_dans_la_zone_d_entrainement(monde, monkeypatch):
+    demandes = servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
+    assert main.lancer("repetition") == 0
+    assert demandes == [reglages.ZONE_ENTRAINEMENT] and len(monde.envois) == 2
+
+
+# ------------------------------------------------------- plafond de dépenses
+
+
+@pytest.mark.parametrize(
+    "compteur",
+    [
+        {"usage": 40.0, "limit_remaining": None},
+        {"usage": 55.0, "limit_remaining": None},
+        {"usage": 39.5, "limit_remaining": None},  # moins que la réserve
+        {"usage": 0, "limit_remaining": 0},  # limite de la clé épuisée
+    ],
+)
+@pytest.mark.parametrize("mode, code", [("essai", 1), ("tournoi", 0)])
+def test_plafond_atteint_rien_n_est_depense(
+    monde, monkeypatch, tmp_path, compteur, mode, code
+):
+    monkeypatch.setenv("ORACLE_ACTIF", "oui")
+    sortie = tmp_path / "sortie"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(sortie))
+    monde.compteur = compteur
+    demandes = servir(monkeypatch, {})
+    assert main.lancer(mode) == code
+    assert demandes == [] and monde.appels == [] and monde.envois == []
+    assert sortie.read_text() == "plafond=atteint\n"
+
+
+@pytest.mark.parametrize(
+    "compteur, statut",
+    [
+        ({"usage": 0, "limit_remaining": None}, 500),
+        ({"usage": 0, "limit_remaining": None}, 401),
+        ({}, 200),
+        ({"usage": None, "limit_remaining": None}, 200),
+        ({"usage": "0", "limit_remaining": None}, 200),
+        ({"usage": float("nan"), "limit_remaining": None}, 200),
+        ({"usage": 0}, 200),
+    ],
+)
+def test_compteur_illisible_rien_n_est_depense(
+    monde, monkeypatch, tmp_path, capsys, compteur, statut
+):
+    monkeypatch.setenv("ORACLE_ACTIF", "oui")
+    sortie = tmp_path / "sortie"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(sortie))
+    monde.compteur, monde.statut_compteur = compteur, statut
+    servir(monkeypatch, {"minibench": [question_binaire()]})
+    assert main.lancer("tournoi") == 1
+    assert monde.appels == [] and monde.envois == []
+    # Une panne passagère ne doit pas couper les réveils pour de bon.
+    assert not sortie.exists()
+    assert "illisible" in capsys.readouterr().out
+
+
+def test_moins_de_questions_pres_du_plafond(monde, monkeypatch):
+    monkeypatch.setenv("ORACLE_ACTIF", "oui")
+    monkeypatch.setenv("ORACLE_TOURNOIS", "1")
+    monde.compteur = {"usage": 37.5, "limit_remaining": None}
+    servir(monkeypatch, {1: [question_binaire(n) for n in range(1, 6)]})
+    assert main.lancer("tournoi") == 0
+    previsions = [a for a, _ in monde.envois if a.endswith("/questions/forecast/")]
+    assert len(previsions) == 2
+
+
+def test_appels_bloques_des_que_la_limite_est_depassee(monde, monkeypatch):
+    """Si une question coûte bien plus que prévu, les appels suivants sont refusés."""
+    monkeypatch.setattr(
+        reglages, "PRIX", {m: (1e6, 1e6) for m in reglages.PRIX}
+    )
+    vraie_pause = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda duree, *a: vraie_pause(0))
+    servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
+    assert main.lancer("repetition") == 1
+    modeles = {m for m, _ in monde.appels}
+    assert modeles == {reglages.CHERCHEUR}  # rien après les deux recherches
+    assert monde.envois == []
+
+
+def test_bilan_montre_la_depense_et_la_cle_sans_limite(monde, monkeypatch, capsys):
+    servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
+    main.lancer("essai")
+    texte = capsys.readouterr().out
+    assert "1.50 $ sur 40.00 $" in texte and "pas de limite" not in texte
+    monde.compteur = {"usage": 1.5, "limit_remaining": None}
+    main.lancer("essai")
+    assert "pas de limite" in capsys.readouterr().out
+
+
+def test_tous_les_modeles_sont_plafonnes(monde):
+    bot = oracle.Oracle()
+    assert bot._llms
+    for usage in bot._llms:
+        assert isinstance(bot.get_llm(usage), budget.LlmPlafonne), usage
+
+
+# ---------------------------------------------------------------- lancement
+
+
+def test_cle_manquante_signalee(monde, monkeypatch, capsys):
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    assert main.lancer("essai") == 1
+    assert "OPENROUTER_API_KEY" in capsys.readouterr().out
+
+
+def test_tournoi_illisible_ne_bloque_pas_l_autre(monde, monkeypatch):
+    monkeypatch.setenv("ORACLE_ACTIF", "oui")
+    monkeypatch.setenv("ORACLE_TOURNOIS", "1,2")
+    servir(monkeypatch, {1: RuntimeError("panne"), 2: [question_binaire()]})
+    assert main.lancer("tournoi") == 1
+    assert len(monde.envois) == 2
+
+
+def test_tri_par_urgence_sans_doublon():
+    tard = question_binaire(1, close_time=DEMAIN + timedelta(days=3))
+    tot = question_binaire(2)
+    sans_date = question_binaire(3, close_time=None)
+    triees = main.trier_les_questions(
+        [sans_date, tard, tot, tot], sauter_deja_faites=True, maximum=2
+    )
+    assert [q.id_of_post for q in triees] == [2, 1]
