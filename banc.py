@@ -218,6 +218,21 @@ def relever_les_questions(tournois: list[int | str]) -> list[dict]:
         lot = asyncio.run(client.get_questions_matching_filter(filtre, num_questions=2000, error_if_question_target_missed=False))
         print(f"Tournoi {tournoi} : {len(lot)} questions résolues.")
         trouvees += lot
+    # La liste de l'API ne donne pas toujours la réponse : on relit alors
+    # chaque question une par une.
+    if trouvees and all(q.resolution_string is None for q in trouvees):
+        exemple = trouvees[0].api_json.get("question", {})
+        print(f"Champs d'une question de la liste : {sorted(exemple)[:60]}")
+        relues = []
+        for q in trouvees:
+            try:
+                relue = client.get_question_by_post_id(q.id_of_post)
+                if isinstance(relue, list):
+                    relue = next((r for r in relue if r.id_of_question == q.id_of_question), q)
+                relues.append(relue)
+            except Exception as erreur:
+                print(f"Question {q.id_of_post} illisible ({type(erreur).__name__})")
+        trouvees = relues
     uniques = {}
     ecartees: dict[str, int] = {}
     for q in trouvees:
