@@ -261,7 +261,14 @@ def choisir_la_forme(requests):
     """L'API de Polymarket refuse certains filtres : on garde la première forme
     de requête qui renvoie des marchés récents."""
     debut = OUVERTES_APRES.strftime("%Y-%m-%dT%H:%M:%SZ")
+    fin_min, fin_max = "2026-10-01T00:00:00Z", "2026-12-12T00:00:00Z"
     formes = [
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "end_date_min": fin_min,
+                                  "end_date_max": fin_max, "volume_num_min": 20000}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "end_date_min": fin_min,
+                                  "end_date_max": fin_max, "liquidity_num_min": 5000}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "end_date_min": fin_min,
+                                  "end_date_max": fin_max}),
         (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "start_date_min": debut}),
         (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "end_date_min": debut}),
         (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "order": "id", "ascending": "false"}),
@@ -280,7 +287,9 @@ def choisir_la_forme(requests):
         dates = sorted(str(m.get("startDate", ""))[:10] for m in lot)
         print(f"Polymarket {adresse[-6:]} {params} : {r.status_code}, {len(lot)} marchés, "
               f"débuts {dates[:1]}…{dates[-1:]}")
-        if lot and dates[-1] >= debut[:10]:
+        recentes = sum(1 for d in dates if d >= debut[:10])
+        print(f"   dont {recentes} ouverts après {debut[:10]}")
+        if lot and recentes >= 10:
             return adresse, params
     raise RuntimeError("Aucune forme de requête Polymarket ne donne de marchés récents.")
 EXCLUS = (" vs. ", " vs ", "Up or Down", "O/U", "Spread:", "Over/Under", "Handicap")
