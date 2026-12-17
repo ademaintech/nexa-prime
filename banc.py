@@ -251,6 +251,75 @@ def relever_les_questions(tournois: list[int | str]) -> list[dict]:
     return [{"type": type_de(q), "question": q.to_json()} for q in questions]
 
 
+POLYMARKET = "https://gamma-api.polymarket.com/markets"
+EXCLUS = (" vs. ", " vs ", "Up or Down", "O/U", "Spread:", "Over/Under")
+
+
+def relever_polymarket(maximum: int = 300) -> list[dict]:
+    """
+    Marchés Polymarket oui/non déjà tranchés, ouverts après la fin des
+    connaissances des modèles. Metaculus cache les réponses aux comptes de bot :
+    Polymarket donne ici de vraies questions courtes avec leur résultat.
+    Un seul marché par événement, et sans les paris sportifs ou « hausse ou
+    baisse », trop éloignés des questions du tournoi.
+    """
+    import requests
+
+    gardes, evenements, decalage = [], set(), 0
+    while len(gardes) < maximum and decalage < 5000:
+        reponse = requests.get(
+            POLYMARKET,
+            params={
+                "closed": "true",
+                "start_date_min": OUVERTES_APRES.isoformat(),
+                "volume_num_min": 20000,
+                "limit": 500,
+                "offset": decalage,
+                "order": "id",
+                "ascending": "true",
+            },
+            timeout=60,
+        )
+        reponse.raise_for_status()
+        lot = reponse.json()
+        if not lot:
+            break
+        decalage += len(lot)
+        for m in lot:
+            try:
+                issues = json.loads(m.get("outcomes") or "[]")
+                prix = [float(x) for x in json.loads(m.get("outcomePrices") or "[]")]
+                ouverture = datetime.fromisoformat(m["startDate"].replace("Z", "+00:00"))
+            except Exception:
+                continue
+            evenement = (m.get("events") or [{}])[0].get("id") or m.get("id")
+            if (
+                issues != ["Yes", "No"]
+                or sorted(prix) != [0.0, 1.0]
+                or ouverture <= OUVERTES_APRES
+                or evenement in evenements
+                or any(x in m.get("question", "") for x in EXCLUS)
+            ):
+                continue
+            evenements.add(evenement)
+            q = BinaryQuestion(
+                question_text=m["question"],
+                background_info="",
+                resolution_criteria=m.get("description") or "",
+                fine_print="",
+                id_of_question=10**9 + int(m["id"]),
+                id_of_post=10**9 + int(m["id"]),
+                page_url=f"https://polymarket.com/market/{m.get('slug', '')}",
+                open_time=ouverture,
+                close_time=None,
+                resolution_string="yes" if prix[0] == 1.0 else "no",
+            )
+            gardes.append({"type": "binary", "question": q.to_json()})
+    print(f"Polymarket : {len(gardes)} marchés gardés.")
+    random.Random(GRAINE).shuffle(gardes)
+    return gardes
+
+
 def charger_les_questions() -> list:
     lignes = json.loads(FICHIER_QUESTIONS.read_text(encoding="utf-8"))
     return [TYPES[l["type"]].from_json(l["question"]) for l in lignes]
@@ -414,6 +483,12 @@ if __name__ == "__main__":
     DOSSIER.mkdir(parents=True, exist_ok=True)
 
     if a.etape == "questions":
+        if a.tournois == "polymarket":
+            lignes = relever_polymarket()
+            FICHIER_QUESTIONS.write_text(json.dumps(lignes, ensure_ascii=False), encoding="utf-8")
+            oui = sum(1 for l in lignes if l["question"].get("resolution_string") == "yes")
+            print(f"{len(lignes)} questions gardées, dont {oui} résolues Oui.")
+            sys.exit(0)
         tournois = [int(t) if t.strip().isdigit() else t.strip() for t in a.tournois.split(",") if t.strip()] or [
             MetaculusClient.CURRENT_AI_COMPETITION_ID,
             MetaculusClient.CURRENT_MINIBENCH_ID,
