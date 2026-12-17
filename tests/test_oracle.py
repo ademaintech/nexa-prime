@@ -161,6 +161,10 @@ def monde(monkeypatch, tmp_path):
     monkeypatch.setattr(MetaculusClient, "_sleep_between_requests", lambda self: None)
     monkeypatch.setenv("METACULUS_TOKEN", "faux")
     monkeypatch.setenv("OPENROUTER_API_KEY", "faux")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "faux")
+    monkeypatch.setenv("OPENAI_API_KEY", "faux")
+    monkeypatch.setenv("ORACLE_COMPTEUR", str(tmp_path / "compteur" / "depenses.json"))
+    monkeypatch.setenv("ORACLE_COMPTEUR_NOUVEAU", "oui")
     for nom in ("ORACLE_ACTIF", "ORACLE_TOURNOIS", "GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
         monkeypatch.delenv(nom, raising=False)
     monkeypatch.chdir(tmp_path)
@@ -211,22 +215,26 @@ def test_deux_recherches_transmises_a_chaque_modele(monde):
             assert "Latest news" in consigne and "Base rates" in consigne
 
 
-def test_recherche_couverte_par_les_credits_offerts(monde):
-    """Les crédits de Metaculus couvrent OpenAI, Anthropic et Google, avec leur
-    recherche web native, mais ni Perplexity ni Exa."""
-    fabricants = ("openrouter/anthropic/", "openrouter/openai/", "openrouter/google/")
-    modeles = [*reglages.PREVISIONNISTES, reglages.CHERCHEUR, reglages.ASSISTANT]
-    assert all(m.startswith(fabricants) for m in modeles)
-    assert reglages.CHERCHEUR.endswith(":online")
+def test_recherche_web_limitee_et_reservee_au_chercheur(monde):
+    """Le chercheur passe directement chez Anthropic, avec au plus 5 recherches
+    web par consigne. Les autres modèles ne vont pas sur le web."""
+    assert reglages.CHERCHEUR.startswith("anthropic/")
     chercheur = oracle.Oracle().get_llm("researcher", "llm")
-    assert chercheur.litellm_kwargs["extra_body"] == {
-        "plugins": [{"id": "web", "engine": "native"}]
+    assert chercheur.litellm_kwargs["web_search_options"] == {
+        "search_context_size": "medium"
     }
-    # Seul le chercheur va sur le web : les autres ne paient pas de recherche.
-    for role in ("forecaster_1", "summarizer", "parser"):
+    for role in ("forecaster_1", "forecaster_2", "forecaster_3", "summarizer", "parser"):
         llm = oracle.Oracle().get_llm(role, "llm")
+        assert "web_search_options" not in llm.litellm_kwargs
         assert "extra_body" not in llm.litellm_kwargs
         assert not llm.model.endswith(":online")
+
+
+def test_claude_et_gpt_en_direct_gemini_par_openrouter():
+    assert [budget.fournisseur(m) for m in reglages.PREVISIONNISTES] == [
+        "anthropic", "openai", "openrouter"
+    ]
+    assert budget.fournisseurs_utilises() == {"anthropic", "openai", "openrouter"}
 
 
 def test_tous_les_types_de_questions(monde):
@@ -410,7 +418,9 @@ def test_appels_bloques_des_que_la_limite_est_depassee(monde, monkeypatch):
     servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
     assert main.lancer("repetition") == 1
     modeles = {m for m, _ in monde.appels}
-    assert modeles == {reglages.CHERCHEUR}  # rien après les deux recherches
+    # Rien après les deux recherches, sauf au plus le court résumé qui les suit.
+    assert modeles <= {reglages.CHERCHEUR, reglages.ASSISTANT}
+    assert not modeles & set(reglages.PREVISIONNISTES)
     assert monde.envois == []
 
 
@@ -456,3 +466,96 @@ def test_tri_par_urgence_sans_doublon():
         [sans_date, tard, tot, tot], sauter_deja_faites=True, maximum=2
     )
     assert [q.id_of_post for q in triees] == [2, 1]
+
+
+# ------------------------------------------ plafonds d'Anthropic et d'OpenAI
+
+
+def lire_fichier_compteur():
+    return json.loads(budget.chemin_du_compteur().read_text())
+
+
+def test_depenses_directes_comptees_et_gardees(monde, monkeypatch):
+    servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
+    assert main.lancer("essai") == 0
+    premier = lire_fichier_compteur()
+    assert premier["anthropic"] > 0 and premier["openai"] > 0
+    # Le réveil suivant repart du total gardé, même sans l'indication « nouveau ».
+    monkeypatch.delenv("ORACLE_COMPTEUR_NOUVEAU")
+    assert main.lancer("essai") == 0
+    second = lire_fichier_compteur()
+    assert second["anthropic"] == pytest.approx(2 * premier["anthropic"])
+
+
+def test_recherches_web_comptees():
+    class Usage:
+        prompt_tokens = 1_000_000
+        completion_tokens = 0
+        server_tool_use = {"web_search_requests": 3}
+
+    class Reponse:
+        usage = Usage()
+
+    cout = budget.cout_d_un_appel(reglages.CHERCHEUR, Reponse())
+    assert cout == pytest.approx(0.10 + 3 * reglages.PRIX_RECHERCHE_WEB)
+
+
+def test_fichier_compteur_absent_rien_n_est_depense(monde, monkeypatch, capsys):
+    monkeypatch.delenv("ORACLE_COMPTEUR_NOUVEAU")
+    servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
+    assert main.lancer("essai") == 1
+    assert monde.appels == [] and "illisible" in capsys.readouterr().out
+
+
+def test_fichier_compteur_abime_rien_n_est_depense(monde, monkeypatch):
+    chemin = budget.chemin_du_compteur()
+    chemin.parent.mkdir(parents=True)
+    chemin.write_text("{pas du json")
+    servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
+    assert main.lancer("essai") == 1
+    assert monde.appels == []
+
+
+@pytest.mark.parametrize("nom", ["anthropic", "openai"])
+def test_plafond_direct_atteint_rien_n_est_depense(monde, monkeypatch, tmp_path, nom):
+    monkeypatch.setenv("ORACLE_ACTIF", "oui")
+    sortie = tmp_path / "sortie"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(sortie))
+    chemin = budget.chemin_du_compteur()
+    chemin.parent.mkdir(parents=True)
+    chemin.write_text(json.dumps({nom: reglages.PLAFONDS_DIRECTS[nom] - 0.5}))
+    demandes = servir(monkeypatch, {})
+    assert main.lancer("tournoi") == 0
+    assert demandes == [] and monde.appels == []
+    assert sortie.read_text() == "plafond=atteint\n"
+
+
+def test_moins_de_questions_pres_du_plafond_direct(monde, monkeypatch):
+    monkeypatch.setenv("ORACLE_ACTIF", "oui")
+    monkeypatch.setenv("ORACLE_TOURNOIS", "1")
+    chemin = budget.chemin_du_compteur()
+    chemin.parent.mkdir(parents=True)
+    chemin.write_text(json.dumps({"openai": reglages.PLAFONDS_DIRECTS["openai"] - 2.5}))
+    servir(monkeypatch, {1: [question_binaire(n) for n in range(1, 6)]})
+    assert main.lancer("tournoi") == 0
+    previsions = [a for a, _ in monde.envois if a.endswith("/questions/forecast/")]
+    assert len(previsions) == 2
+
+
+def test_appels_directs_bloques_des_le_plafond(monde):
+    budget.COMPTEUR_DIRECT.depense = {"anthropic": reglages.PLAFONDS_DIRECTS["anthropic"]}
+    try:
+        llm = oracle.Oracle().get_llm("researcher", "llm")
+        with pytest.raises(budget.PlafondFournisseurAtteint):
+            asyncio.run(llm._call_litellm("bonjour"))
+        assert monde.appels == []
+    finally:
+        budget.COMPTEUR_DIRECT.depense = {}
+
+
+def test_bilan_montre_chaque_fournisseur(monde, monkeypatch, capsys):
+    servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
+    main.lancer("essai")
+    texte = capsys.readouterr().out
+    assert "(anthropic)" in texte and "(openai)" in texte and "(OpenRouter)" in texte
+    assert "pendant ce réveil chez anthropic" in texte

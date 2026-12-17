@@ -4,7 +4,7 @@ L'Oracle : un bot de prévision pour les tournois de bots de Metaculus.
 Il hérite du modèle officiel (FallTemplateBot2026, bibliothèque
 forecasting-tools, licence MIT) et change quatre choses :
   1. deux recherches web complémentaires au lieu d'une, avec la recherche
-     native d'Anthropic, couverte par les crédits offerts par Metaculus ;
+     web d'Anthropic, limitée à 5 recherches par consigne ;
   2. un modèle d'IA différent pour chaque estimation ;
   3. un garde-fou qui rend toute publication impossible en mode essai ;
   4. un plafond de dépenses (budget.py).
@@ -71,7 +71,7 @@ def declarer_les_prix() -> None:
             modele: {
                 "input_cost_per_token": entree / 1e6,
                 "output_cost_per_token": sortie / 1e6,
-                "litellm_provider": "openrouter",
+                "litellm_provider": modele.split("/", 1)[0],
                 "mode": "chat",
             }
             for modele, (entree, sortie) in reglages.PRIX.items()
@@ -115,7 +115,7 @@ class Oracle(FallTemplateBot2026):
                 model=reglages.CHERCHEUR,
                 timeout=120,
                 allowed_tries=2,
-                extra_body=reglages.RECHERCHE_WEB,
+                **reglages.RECHERCHE_WEB,
             ),
             "summarizer": LlmPlafonne(
                 model=reglages.ASSISTANT, timeout=120, allowed_tries=2

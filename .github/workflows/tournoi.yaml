@@ -12,8 +12,9 @@ permissions:
   contents: read
 
 # Jamais deux réveils en même temps, pour ne pas payer deux fois une question.
+# Même groupe que les essais : jamais deux réveils qui comptent en même temps.
 concurrency:
-  group: oracle-tournoi
+  group: oracle
   cancel-in-progress: false
 
 jobs:
@@ -21,6 +22,8 @@ jobs:
     if: vars.ORACLE_ACTIF == 'oui'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: write  # pour garder le compteur des dépenses
     outputs:
       plafond: ${{ steps.prevoir.outputs.plafond }}
     steps:
@@ -30,6 +33,23 @@ jobs:
           version: "0.13.1"
       - name: Installer
         run: uv sync --no-dev --python 3.11
+      - name: Lire le compteur des dépenses
+        # Les dépenses chez Anthropic et OpenAI sont gardées dans la branche
+        # « compteur ». Si elle est illisible, le réveil s'arrête ici.
+        run: |
+          set +e
+          git ls-remote --exit-code --heads origin compteur > /dev/null
+          code=$?
+          set -e
+          if [ "$code" -eq 0 ]; then
+            git fetch --depth 1 origin compteur:refs/remotes/origin/compteur
+            git worktree add -B compteur compteur origin/compteur
+          elif [ "$code" -eq 2 ]; then
+            git worktree add --orphan -b compteur compteur
+            echo "ORACLE_COMPTEUR_NOUVEAU=oui" >> "$GITHUB_ENV"
+          else
+            echo "Branche compteur illisible." && exit 1
+          fi
       - name: Prévoir
         id: prevoir
         run: uv run --no-dev python main.py --mode tournoi
@@ -38,6 +58,19 @@ jobs:
           ORACLE_TOURNOIS: ${{ vars.ORACLE_TOURNOIS }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      - name: Garder le compteur des dépenses
+        if: always()
+        run: |
+          [ -f compteur/depenses.json ] || exit 0
+          cd compteur
+          git add depenses.json
+          git diff --cached --quiet && exit 0
+          git -c user.name="Nexa Prime" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Dépenses Anthropic et OpenAI"
+          git push origin compteur
 
   # Plafond atteint : on coupe les réveils, et l'échec volontaire fait envoyer un
   # seul e-mail par GitHub. Sans cette coupure, le bot ne dépenserait rien non plus.

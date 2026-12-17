@@ -5,21 +5,27 @@ de modèle, de rythme ou de tournoi.
 
 # Chaque modèle de cette liste fait sa propre estimation, sans voir les autres.
 # Trois fabricants différents : ils ne se trompent pas tous de la même façon.
+# Claude et GPT passent directement par les clés Anthropic et OpenAI ;
+# Gemini passe par OpenRouter. Pour repasser un modèle par OpenRouter (par
+# exemple avec des crédits offerts), remets « openrouter/ » devant son nom
+# OpenRouter : « openrouter/anthropic/claude-sonnet-5.5 ».
 PREVISIONNISTES = [
-    "openrouter/anthropic/claude-sonnet-5.5",
-    "openrouter/openai/gpt-6.2-sol",
+    "anthropic/claude-sonnet-5-5",
+    "openai/gpt-6.2-sol",
     "openrouter/google/gemini-4-hydrogen",
 ]
 
-# Cherche sur le web (deux recherches par question). C'est Claude Haiku avec
-# la recherche web d'Anthropic (« :online » sur OpenRouter) : les crédits offerts
-# par Metaculus la couvrent, alors qu'ils ne couvrent pas Perplexity. Un petit
-# modèle suffit pour rassembler des faits, et coûte peu.
-CHERCHEUR = "openrouter/anthropic/claude-haiku-5.5:online"
+# Cherche sur le web (deux recherches par question) : Claude Haiku avec la
+# recherche web d'Anthropic, directement chez Anthropic. Un petit modèle suffit
+# pour rassembler des faits, et coûte peu.
+CHERCHEUR = "anthropic/claude-haiku-5-5"
 
-# Oblige OpenRouter à utiliser la recherche du fabricant du modèle (« native »).
-# Sans ça, il pourrait passer par Exa, que les crédits offerts ne couvrent pas.
-RECHERCHE_WEB = {"plugins": [{"id": "web", "engine": "native"}]}
+# Au plus 5 recherches web par consigne (« medium »), donc 10 par question.
+# Le premier essai en faisait environ 13 par question : c'était le plus gros poste.
+RECHERCHE_WEB = {"web_search_options": {"search_context_size": "medium"}}
+
+# Prix d'une recherche web d'Anthropic, en dollars (10 $ les 1 000).
+PRIX_RECHERCHE_WEB = 0.01
 
 # Petit modèle bon marché : résume et met les réponses au bon format.
 ASSISTANT = "openrouter/anthropic/claude-haiku-5.5"
@@ -34,10 +40,10 @@ MAX_JETONS = 12_000
 # montant n'apparaît pas ici, mais il est bien compté par le compteur
 # d'OpenRouter, qui fait foi pour le plafond (budget.py).
 PRIX = {
-    "openrouter/anthropic/claude-sonnet-5.5": (2.00, 10.00),
-    "openrouter/openai/gpt-6.2-sol": (2.00, 10.00),
+    "anthropic/claude-sonnet-5-5": (2.00, 10.00),
+    "openai/gpt-6.2-sol": (2.00, 10.00),
     "openrouter/google/gemini-4-hydrogen": (1.50, 7.50),
-    "openrouter/anthropic/claude-haiku-5.5:online": (0.10, 0.50),
+    "anthropic/claude-haiku-5-5": (0.10, 0.50),
     "openrouter/anthropic/claude-haiku-5.5": (0.10, 0.50),
 }
 
@@ -46,6 +52,20 @@ PRIX = {
 # de crédits coûtent au plus 47 € avec les 5,5 % de frais d'OpenRouter et 20 % de
 # TVA si elle s'applique. Le reste couvre une baisse de l'euro.
 PLAFOND_DOLLARS = 40.0
+
+# Plafonds des clés Anthropic et OpenAI, en dollars, essais compris. Ces
+# fournisseurs n'ont pas de compteur lisible avec une clé ordinaire : le bot
+# compte lui-même (jetons x PRIX, plus les recherches web) et garde le total
+# dans la branche « compteur » du dépôt. 40 + 20 + 20 = 80 $, soit moins de
+# 100 € tout compris.
+PLAFONDS_DIRECTS = {"anthropic": 20.0, "openai": 20.0}
+
+# Clé à fournir pour chaque fournisseur (Secrets GitHub).
+CLES = {
+    "openrouter": "OPENROUTER_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
+}
 
 # Somme mise de côté pour chaque question lancée. C'est volontairement bien plus
 # que le coût attendu (0,15 $) : le bot s'arrête avant le plafond, pas après.

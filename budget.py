@@ -5,14 +5,22 @@ Le compteur qui fait foi est celui d'OpenRouter : le total dépensé avec la cl�
 bot depuis sa création. Il est relu avant chaque réveil, donc rien n'est à garder
 d'un réveil à l'autre, et les essais comptent aussi.
 
+Anthropic et OpenAI n'ont pas de compteur lisible avec une clé ordinaire : le
+bot compte lui-même ce qu'il y dépense (jetons x prix, plus les recherches web)
+et garde le total dans un petit fichier, que GitHub enregistre dans la branche
+« compteur » du dépôt après chaque réveil. Le fichier est réécrit après chaque
+appel, pour ne rien perdre si le réveil est interrompu.
+
 Sans compteur lisible, le bot ne dépense rien.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 
 import requests
 from forecasting_tools import GeneralLlm, MonetaryCostManager
@@ -23,31 +31,170 @@ ADRESSE = "https://openrouter.ai/api/v1/key"
 
 
 class CompteurIllisible(RuntimeError):
-    """OpenRouter n'a pas donné un montant exploitable."""
+    """Un compteur de dépenses n'a pas donné un montant exploitable."""
+
+
+class PlafondFournisseurAtteint(RuntimeError):
+    """Le plafond d'Anthropic ou d'OpenAI est atteint : plus aucun appel."""
+
+
+def fournisseur(modele: str) -> str:
+    """« anthropic/claude-… » → « anthropic »."""
+    return modele.split("/", 1)[0]
+
+
+def fournisseurs_utilises() -> set[str]:
+    modeles = [
+        *reglages.PREVISIONNISTES,
+        reglages.CHERCHEUR,
+        reglages.ASSISTANT,
+    ]
+    return {fournisseur(m) for m in modeles}
+
+
+def chemin_du_compteur() -> Path:
+    return Path(os.getenv("ORACLE_COMPTEUR", "compteur/depenses.json"))
+
+
+def lire_le_compteur_direct() -> dict[str, float]:
+    """Ce qui a déjà été dépensé chez Anthropic et OpenAI, d'après le fichier."""
+    chemin = chemin_du_compteur()
+    if not chemin.exists():
+        # Absent la toute première fois seulement : le réveil le signale alors.
+        if os.getenv("ORACLE_COMPTEUR_NOUVEAU", "").strip().lower() == "oui":
+            return {nom: 0.0 for nom in reglages.PLAFONDS_DIRECTS}
+        raise CompteurIllisible("fichier des dépenses absent")
+    try:
+        donnees = json.loads(chemin.read_text(encoding="utf-8"))
+    except Exception as erreur:
+        raise CompteurIllisible(f"fichier des dépenses illisible ({type(erreur).__name__})")
+    if not isinstance(donnees, dict):
+        raise CompteurIllisible("fichier des dépenses illisible")
+    return {
+        nom: _montant(donnees.get(nom, 0.0)) for nom in reglages.PLAFONDS_DIRECTS
+    }
+
+
+@dataclass
+class CompteurDirect:
+    """Dépenses chez Anthropic et OpenAI, mises à jour après chaque appel."""
+
+    depense: dict[str, float] = field(default_factory=dict)
+
+    def bloque(self, nom: str) -> bool:
+        plafond = reglages.PLAFONDS_DIRECTS.get(nom)
+        return plafond is not None and self.depense.get(nom, 0.0) >= plafond
+
+    def ajouter(self, nom: str, montant: float) -> None:
+        if nom not in reglages.PLAFONDS_DIRECTS:
+            return
+        self.depense[nom] = self.depense.get(nom, 0.0) + montant
+        chemin = chemin_du_compteur()
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        provisoire = chemin.with_suffix(".tmp")
+        provisoire.write_text(
+            json.dumps({k: round(v, 6) for k, v in self.depense.items()}, indent=1),
+            encoding="utf-8",
+        )
+        provisoire.replace(chemin)
+
+
+# Le compteur du réveil en cours. Rempli par main.lancer().
+COMPTEUR_DIRECT = CompteurDirect()
+
+
+@dataclass
+class ParModele:
+    """Appels, jetons, recherches web et coût de chaque modèle pendant le réveil."""
+
+    lignes: dict[str, list[float]] = field(default_factory=dict)
+
+    def noter(self, modele: str, reponse: object, cout: float) -> None:
+        usage = getattr(reponse, "usage", None)
+        ligne = self.lignes.setdefault(modele, [0, 0, 0, 0, 0.0])
+        ligne[0] += 1
+        ligne[1] += getattr(usage, "prompt_tokens", 0) or 0
+        ligne[2] += getattr(usage, "completion_tokens", 0) or 0
+        ligne[3] += _recherches(usage)
+        ligne[4] += cout
+
+    def en_clair(self) -> list[str]:
+        if not self.lignes:
+            return []
+        lignes = ["", "Par modèle (appels, jetons lus, jetons écrits, recherches web, coût calculé) :"]
+        for modele, (n, lus, ecrits, recherches, cout) in sorted(
+            self.lignes.items(), key=lambda kv: -kv[1][4]
+        ):
+            lignes.append(
+                f"- {modele} : {n:.0f} appels, {lus:.0f} lus, {ecrits:.0f} écrits, "
+                f"{recherches:.0f} recherches, {cout:.3f} $"
+            )
+        return lignes
+
+
+PAR_MODELE = ParModele()
+
+
+def _recherches(usage: object) -> int:
+    outils = getattr(usage, "server_tool_use", None)
+    if isinstance(outils, dict):
+        return outils.get("web_search_requests") or 0
+    return getattr(outils, "web_search_requests", 0) or 0
+
+
+def cout_d_un_appel(modele: str, reponse: object) -> float:
+    """Jetons x prix de reglages.py, plus les recherches web."""
+    usage = getattr(reponse, "usage", None)
+    entree, sortie = reglages.PRIX.get(modele, (0.0, 0.0))
+    lus = getattr(usage, "prompt_tokens", 0) or 0
+    ecrits = getattr(usage, "completion_tokens", 0) or 0
+    recherches = _recherches(usage)
+    return (
+        lus * entree / 1e6
+        + ecrits * sortie / 1e6
+        + recherches * reglages.PRIX_RECHERCHE_WEB
+    )
 
 
 @dataclass(frozen=True)
 class Budget:
-    depense: float  # total dépensé avec la clé, en dollars
+    depense: float  # total dépensé avec la clé OpenRouter, en dollars
     reste_cle: float | None  # reste avant la limite de la clé, None si aucune
+    directs: dict[str, float] = field(default_factory=dict)  # Anthropic, OpenAI
 
     @property
     def reste(self) -> float:
+        """Reste sur OpenRouter."""
         reste = reglages.PLAFOND_DOLLARS - self.depense
         if self.reste_cle is not None:
             reste = min(reste, self.reste_cle)
         return max(reste, 0.0)
 
+    def reste_direct(self, nom: str) -> float:
+        return max(reglages.PLAFONDS_DIRECTS[nom] - self.directs.get(nom, 0.0), 0.0)
+
+    @property
+    def reste_total(self) -> float:
+        return self.reste + sum(self.reste_direct(nom) for nom in self.directs)
+
     @property
     def questions_possibles(self) -> int:
-        """Combien de questions on peut lancer sans risquer de dépasser."""
-        return math.floor(self.reste / reglages.RESERVE_PAR_QUESTION)
+        """Combien de questions on peut lancer sans risquer de dépasser,
+        chez le fournisseur le plus près de son plafond."""
+        restes = [self.reste, *(self.reste_direct(nom) for nom in self.directs)]
+        return math.floor(min(restes) / reglages.RESERVE_PAR_QUESTION)
 
     def en_clair(self) -> str:
-        return (
+        lignes = [
             f"Dépensé avant ce réveil : {self.depense:.2f} $ "
-            f"sur {reglages.PLAFOND_DOLLARS:.2f} $ maximum."
-        )
+            f"sur {reglages.PLAFOND_DOLLARS:.2f} $ maximum (OpenRouter)."
+        ]
+        for nom, depense in self.directs.items():
+            lignes.append(
+                f"Dépensé avant ce réveil : {depense:.2f} $ sur "
+                f"{reglages.PLAFONDS_DIRECTS[nom]:.2f} $ maximum ({nom})."
+            )
+        return "\n".join(lignes)
 
 
 def _montant(valeur: object) -> float:
@@ -59,6 +206,13 @@ def _montant(valeur: object) -> float:
 
 
 def lire_le_budget() -> Budget:
+    directs = {
+        nom: montant
+        for nom, montant in lire_le_compteur_direct().items()
+        if nom in fournisseurs_utilises()
+    }
+    if "openrouter" not in fournisseurs_utilises():
+        return Budget(0.0, None, directs)
     try:
         reponse = requests.get(
             ADRESSE,
@@ -69,7 +223,9 @@ def lire_le_budget() -> Budget:
         donnees = reponse.json()["data"]
         depense = _montant(donnees["usage"])
         reste_cle = donnees["limit_remaining"]
-        return Budget(depense, None if reste_cle is None else _montant(reste_cle))
+        return Budget(
+            depense, None if reste_cle is None else _montant(reste_cle), directs
+        )
     except CompteurIllisible:
         raise
     except Exception as erreur:
@@ -85,4 +241,11 @@ class LlmPlafonne(GeneralLlm):
 
     async def _call_litellm(self, prompt):
         MonetaryCostManager.raise_error_if_limit_would_be_reached()
-        return await super()._call_litellm(prompt)
+        nom = fournisseur(self.model)
+        if COMPTEUR_DIRECT.bloque(nom):
+            raise PlafondFournisseurAtteint(f"Plafond {nom} atteint")
+        reponse = await super()._call_litellm(prompt)
+        cout = cout_d_un_appel(self.model, reponse)
+        PAR_MODELE.noter(self.model, reponse, cout)
+        COMPTEUR_DIRECT.ajouter(nom, cout)
+        return reponse

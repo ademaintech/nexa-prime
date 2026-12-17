@@ -4,8 +4,10 @@ Un bot qui répond seul aux questions des tournois de bots de Metaculus.
 
 Pour chaque nouvelle question, il :
 
-1. fait deux recherches web : l'actualité, puis l'historique et les attentes ;
-2. demande une estimation à trois modèles d'IA différents, qui ne se voient pas ;
+1. fait deux recherches web (5 recherches au plus chacune) : l'actualité, puis
+   l'historique et les attentes ;
+2. demande une estimation à trois modèles d'IA différents, qui ne se voient pas :
+   Claude (clé Anthropic), GPT (clé OpenAI) et Gemini (via OpenRouter) ;
 3. combine les trois estimations ;
 4. publie la prévision et son explication, uniquement s'il en a le droit.
 
@@ -29,7 +31,7 @@ publie rien et réessaie au réveil suivant tant que la question est ouverte.
    40 $** qui ne se renouvelle jamais, et laisse la recharge automatique désactivée.
    C'est la protection la plus sûre : OpenRouter refuse alors toute dépense de plus.
 3. Dans `Settings → Secrets and variables → Actions`, onglet **Secrets**, ajoute
-   `METACULUS_TOKEN` et `OPENROUTER_API_KEY`. Les clés vont là et nulle part
+   `METACULUS_TOKEN`, `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY` et `OPENAI_API_KEY`. Les clés vont là et nulle part
    ailleurs : jamais dans un fichier du dépôt.
 4. Dans l'onglet **Actions**, ouvre « Essayer l'Oracle », puis **Run workflow**.
    Laisse `essai`. Le résultat et le coût estimé s'affichent sur la page.
@@ -49,7 +51,18 @@ ce qui tourne est interrompu. Pour repartir, le même bouton avec `reprendre`.
 
 ## Plafond de dépenses
 
-Le bot s'arrête de lui-même à **40 $** dépensés au total, essais compris. Cela
+Trois plafonds, un par fournisseur, essais compris : **40 $** sur OpenRouter,
+**20 $** chez Anthropic, **20 $** chez OpenAI (`reglages.py`). Le bot s'arrête dès
+que l'un d'eux est atteint.
+
+Anthropic et OpenAI n'ont pas de compteur lisible avec une clé ordinaire : le bot
+calcule lui-même ce qu'il y dépense (jetons x prix de `reglages.py`, plus 0,01 $
+par recherche web) et garde le total dans le fichier `depenses.json` de la branche
+`compteur` du dépôt. Si ce fichier est illisible, le bot ne fait rien. Ne supprime
+pas cette branche : le compteur repartirait de zéro. Par sécurité, mets aussi une
+limite de dépense sur ces clés dans les consoles d'Anthropic et d'OpenAI si tu peux.
+
+Pour OpenRouter, le bot s'arrête à **40 $** dépensés au total. Cela
 correspond à 50 € tout compris, avec les frais d'OpenRouter, la TVA éventuelle et une
 marge sur le taux de change.
 
