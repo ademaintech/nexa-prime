@@ -265,24 +265,38 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
     """
     import requests
 
-    gardes, evenements, decalage = [], set(), 0
-    while len(gardes) < maximum and decalage < 3000:
-        reponse = requests.get(
-            POLYMARKET,
-            params={
-                "closed": "true",
-                "start_date_min": OUVERTES_APRES.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "volume_num_min": 20000,
-                "limit": 100,
-                "offset": decalage,
-            },
-            timeout=60,
-        )
+    gardes, evenements, curseur, pages = [], set(), None, 0
+    parametres = {
+        "closed": "true",
+        "start_date_min": OUVERTES_APRES.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "volume_num_min": 20000,
+        "limit": 100,
+    }
+    while len(gardes) < maximum and pages < 40:
+        pages += 1
+        suite = {"after_cursor": curseur} if curseur else {}
+        # L'API a changé plusieurs fois : on essaie du plus précis au plus simple.
+        essais = [
+            (POLYMARKET + "/keyset", {**parametres, **suite}),
+            (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, **suite}),
+            (POLYMARKET, {"closed": "true", "limit": 100, "offset": (pages - 1) * 100,
+                          "order": "startDate", "ascending": "false"}),
+        ]
+        for adresse, params in essais:
+            reponse = requests.get(adresse, params=params, timeout=60)
+            if pages == 1:
+                print(f"Polymarket {adresse} {params} : {reponse.status_code} {reponse.text[:200]!r}")
+            if reponse.ok:
+                break
         reponse.raise_for_status()
-        lot = reponse.json()
+        donnees = reponse.json()
+        if isinstance(donnees, dict):
+            lot = donnees.get("markets") or donnees.get("data") or []
+            curseur = donnees.get("next_cursor") or donnees.get("nextCursor")
+        else:
+            lot, curseur = donnees, None
         if not lot:
             break
-        decalage += len(lot)
         for m in lot:
             try:
                 issues = json.loads(m.get("outcomes") or "[]")
@@ -313,6 +327,8 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
                 resolution_string="yes" if prix[0] == 1.0 else "no",
             )
             gardes.append({"type": "binary", "question": q.to_json()})
+        if not curseur:
+            break
     print(f"Polymarket : {len(gardes)} marchés gardés.")
     random.Random(GRAINE).shuffle(gardes)
     return gardes
