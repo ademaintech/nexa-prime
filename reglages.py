@@ -55,6 +55,8 @@ PRIX = {
     "openrouter/anthropic/claude-sonnet-5.5": (2.00, 10.00),
     "openrouter/anthropic/claude-haiku-5.5:online": (0.10, 0.50),
     "openrouter/anthropic/claude-haiku-5.5": (0.10, 0.50),
+    # Banc d'essai seulement (relevé le 17/12/2026).
+    "openrouter/anthropic/claude-opus-5.5": (4.00, 20.00),
 }
 
 # Dépense totale autorisée, en dollars, depuis la création de la clé OpenRouter,

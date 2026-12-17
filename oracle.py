@@ -96,6 +96,8 @@ class Oracle(FallTemplateBot2026):
             publish_reports_to_metaculus=publier,
             extra_metadata_in_explanation=True,
             required_successful_predictions=0.5,
+            # Le résumé de la recherche n'est jamais utilisé : un appel de moins.
+            enable_summarize_research=False,
             **kwargs,
         )
 
@@ -142,7 +144,10 @@ class Oracle(FallTemplateBot2026):
                 Find how often comparable events happened in the past, the
                 historical data or trend for the quantity involved, scheduled
                 dates that matter before the deadline, and what domain experts
-                or financial markets expect. Give numbers, dates and sources.
+                or financial markets expect. If a liquid prediction market
+                (Polymarket, Kalshi) has a market on the same or a closely
+                matching event, give its current price, the exact market
+                wording and the date. Give numbers, dates and sources.
                 """,
         }
         async with self._concurrency_limiter:
@@ -178,11 +183,15 @@ class Oracle(FallTemplateBot2026):
             [
                 "You are a research assistant to a professional forecaster.",
                 clean_indents(consigne),
+                "If the resolution criteria name a source (a website, an index, an "
+                "agency), check that source first and report its latest value and "
+                "date.",
                 "Be concise and factual. Do not give a probability yourself, and do "
-                "not report forecasts from Metaculus or other forecasting "
-                "communities: the forecaster must reach an independent judgement.",
+                "not report forecasts from Metaculus: the forecaster must reach an "
+                "independent judgement.",
                 f"Today is {datetime.now(timezone.utc):%Y-%m-%d}.",
                 f"Question:\n{question.question_text}",
+                f"Background:\n{question.background_info or ''}",
                 f"Resolution criteria:\n{question.resolution_criteria or ''}",
                 f"Fine print:\n{question.fine_print or ''}",
             ]
@@ -254,9 +263,31 @@ class Oracle(FallTemplateBot2026):
 
     async def _multiple_choice_prompt_to_forecast(self, question, prompt):
         prevision = await super()._multiple_choice_prompt_to_forecast(question, prompt)
-        noms = [o.option_name for o in prevision.prediction_value.predicted_options]
+        options = prevision.prediction_value.predicted_options
+        noms = [o.option_name for o in options]
         if sorted(noms) != sorted(question.options):
             # On écarte cette estimation seule. Sans ce contrôle, la combinaison
             # échouerait et les bonnes estimations seraient perdues aussi.
             raise ValueError(f"Options inattendues : {noms}")
+        # Plancher par option : un 0 % sur l'option qui arrive coûte très cher
+        # au score logarithmique. 1 % chacune (moins s'il y a beaucoup d'options).
+        plancher = min(0.01, 0.2 / len(options))
+        brutes = [max(o.probability, plancher) for o in options]
+        total = sum(brutes)
+        for option, brute in zip(options, brutes):
+            option.probability = brute / total
         return prevision
+
+    ################ Questions déjà tranchées ################
+
+    def _create_resolved_question_parsing_message(self) -> str:
+        """
+        Le modèle officiel refuse de lire la réponse d'un modèle qui écrit que
+        l'événement a déjà eu lieu. Ces questions-là, les plus faciles, étaient
+        alors perdues, puis repayées à chaque réveil. On garde la prévision
+        finale du modèle, quelle que soit sa conclusion.
+        """
+        return (
+            "- If the text says the outcome is already known, still return the final "
+            "forecast it gives.\n"
+        )

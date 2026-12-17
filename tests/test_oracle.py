@@ -117,7 +117,7 @@ class FauxMonde:
             ]
             return "JSON:" + json.dumps(valeurs)
         if "Percentile 10: XX" in consigne:
-            decalage = {CLAUDE: 0, GPT: 5, GEMINI: 10}[modele]
+            decalage = {CLAUDE: 0, GPT: 5, GEMINI: 10}.get(modele, 2)
             valeurs = [
                 {"percentile": p, "value": v + decalage}
                 for p, v in zip((0.1, 0.2, 0.4, 0.6, 0.8, 0.9), (10, 20, 30, 40, 50, 60))

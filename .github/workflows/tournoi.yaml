@@ -1,7 +1,10 @@
 name: Oracle en tournoi
 
-# Se réveille toutes les 20 minutes : les questions du tournoi ne restent
-# ouvertes qu'environ 1 h 30. Tant que la variable ORACLE_ACTIF du dépôt ne vaut
+# Les questions du tournoi ne restent ouvertes qu'environ 3 h, et une question
+# manquée vaut 0 point. L'horloge de GitHub (schedule) saute souvent des
+# réveils : chaque réveil lancé par « Run workflow » relance donc lui-même le
+# suivant environ 15 minutes après la fin (tâche « relancer »). L'horloge reste
+# en secours. Tant que la variable ORACLE_ACTIF du dépôt ne vaut
 # pas « oui », la tâche est sautée : rien n'est lu, dépensé ni publié.
 on:
   schedule:
@@ -11,15 +14,14 @@ on:
 permissions:
   contents: read
 
-# Jamais deux réveils en même temps, pour ne pas payer deux fois une question.
-# Même groupe que les essais : jamais deux réveils qui comptent en même temps.
-concurrency:
-  group: oracle
-  cancel-in-progress: false
-
 jobs:
   tournoi:
     if: vars.ORACLE_ACTIF == 'oui'
+    # Jamais deux réveils en même temps, pour ne pas payer deux fois une question.
+    # Même groupe que les essais : jamais deux réveils qui comptent en même temps.
+    concurrency:
+      group: oracle
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -103,3 +105,36 @@ jobs:
           gh api -X PUT "$REVEILS/disable"
           echo "🛑 Plafond de dépenses atteint : l'Oracle s'est arrêté." | tee -a "$GITHUB_STEP_SUMMARY"
           exit 1
+
+  # Relance le réveil suivant. Seulement pour un réveil lancé par « Run workflow »
+  # (ou par la relance précédente) : l'horloge de secours ne crée pas de chaîne.
+  # S'arrête seule si le bot est en pause, si le plafond est atteint, si les
+  # réveils sont coupés (bouton ARRÊTER) ou si une autre chaîne existe déjà.
+  relancer:
+    needs: tournoi
+    if: >-
+      !cancelled() && vars.ORACLE_ACTIF == 'oui'
+      && github.event_name == 'workflow_dispatch'
+      && needs.tournoi.outputs.plafond != 'atteint'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: write
+    steps:
+      - name: Attendre puis relancer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVEILS: repos/${{ github.repository }}/actions/workflows/tournoi.yaml
+          MOI: ${{ github.run_id }}
+        run: |
+          sleep 840
+          if [ "$(gh api "$REVEILS" --jq .state)" != "active" ]; then
+            echo "Réveils coupés : pas de relance." && exit 0
+          fi
+          autres=$(gh api "$REVEILS/runs?event=workflow_dispatch&per_page=20" \
+            --jq "[.workflow_runs[] | select(.status != \"completed\" and .id != $MOI)] | length")
+          if [ "$autres" != "0" ]; then
+            echo "Un autre réveil est déjà prévu : pas de relance." && exit 0
+          fi
+          gh api -X POST "$REVEILS/dispatches" -f ref=main
+          echo "Réveil suivant lancé."
