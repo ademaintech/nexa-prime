@@ -5,12 +5,15 @@ de modèle, de rythme ou de tournoi.
 
 # Chaque modèle de cette liste fait sa propre estimation, sans voir les autres.
 # Trois fabricants différents : ils ne se trompent pas tous de la même façon.
-# Claude et GPT passent directement par les clés Anthropic et OpenAI ;
-# Gemini passe par OpenRouter. Pour repasser un modèle par OpenRouter (par
-# exemple avec des crédits offerts), remets « openrouter/ » devant son nom
-# OpenRouter : « openrouter/anthropic/claude-sonnet-5.5 ».
+# GPT passe directement par la clé OpenAI, Gemini par OpenRouter.
+# Claude passe par la clé Anthropic quand CLAUDE_EN_DIRECT vaut True (il faut
+# alors le secret ANTHROPIC_API_KEY), sinon par OpenRouter.
+CLAUDE_EN_DIRECT = False
+
 PREVISIONNISTES = [
-    "anthropic/claude-sonnet-5-5",
+    "anthropic/claude-sonnet-5-5"
+    if CLAUDE_EN_DIRECT
+    else "openrouter/anthropic/claude-sonnet-5.5",
     "openai/gpt-6.2-sol",
     "openrouter/google/gemini-4-hydrogen",
 ]
@@ -18,11 +21,16 @@ PREVISIONNISTES = [
 # Cherche sur le web (deux recherches par question) : Claude Haiku avec la
 # recherche web d'Anthropic, directement chez Anthropic. Un petit modèle suffit
 # pour rassembler des faits, et coûte peu.
-CHERCHEUR = "anthropic/claude-haiku-5-5"
-
-# Au plus 5 recherches web par consigne (« medium »), donc 10 par question.
-# Le premier essai en faisait environ 13 par question : c'était le plus gros poste.
-RECHERCHE_WEB = {"web_search_options": {"search_context_size": "medium"}}
+# En direct : au plus 5 recherches web par consigne (« medium »), donc 10 par
+# question. Le premier essai en faisait environ 13 : c'était le plus gros poste.
+# Par OpenRouter : « :online » avec la recherche du fabricant (« native »), sans
+# limite du nombre de recherches.
+if CLAUDE_EN_DIRECT:
+    CHERCHEUR = "anthropic/claude-haiku-5-5"
+    RECHERCHE_WEB = {"web_search_options": {"search_context_size": "medium"}}
+else:
+    CHERCHEUR = "openrouter/anthropic/claude-haiku-5.5:online"
+    RECHERCHE_WEB = {"extra_body": {"plugins": [{"id": "web", "engine": "native"}]}}
 
 # Prix d'une recherche web d'Anthropic, en dollars (10 $ les 1 000).
 PRIX_RECHERCHE_WEB = 0.01
@@ -44,6 +52,8 @@ PRIX = {
     "openai/gpt-6.2-sol": (2.00, 10.00),
     "openrouter/google/gemini-4-hydrogen": (1.50, 7.50),
     "anthropic/claude-haiku-5-5": (0.10, 0.50),
+    "openrouter/anthropic/claude-sonnet-5.5": (2.00, 10.00),
+    "openrouter/anthropic/claude-haiku-5.5:online": (0.10, 0.50),
     "openrouter/anthropic/claude-haiku-5.5": (0.10, 0.50),
 }
 

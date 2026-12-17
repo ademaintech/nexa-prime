@@ -216,13 +216,19 @@ def test_deux_recherches_transmises_a_chaque_modele(monde):
 
 
 def test_recherche_web_limitee_et_reservee_au_chercheur(monde):
-    """Le chercheur passe directement chez Anthropic, avec au plus 5 recherches
-    web par consigne. Les autres modèles ne vont pas sur le web."""
-    assert reglages.CHERCHEUR.startswith("anthropic/")
+    """En direct, au plus 5 recherches web par consigne ; par OpenRouter, la
+    recherche du fabricant. Les autres modèles ne vont pas sur le web."""
     chercheur = oracle.Oracle().get_llm("researcher", "llm")
-    assert chercheur.litellm_kwargs["web_search_options"] == {
-        "search_context_size": "medium"
-    }
+    if reglages.CLAUDE_EN_DIRECT:
+        assert reglages.CHERCHEUR.startswith("anthropic/")
+        assert chercheur.litellm_kwargs["web_search_options"] == {
+            "search_context_size": "medium"
+        }
+    else:
+        assert reglages.CHERCHEUR == "openrouter/anthropic/claude-haiku-5.5:online"
+        assert chercheur.litellm_kwargs["extra_body"] == {
+            "plugins": [{"id": "web", "engine": "native"}]
+        }
     for role in ("forecaster_1", "forecaster_2", "forecaster_3", "summarizer", "parser"):
         llm = oracle.Oracle().get_llm(role, "llm")
         assert "web_search_options" not in llm.litellm_kwargs
@@ -230,11 +236,13 @@ def test_recherche_web_limitee_et_reservee_au_chercheur(monde):
         assert not llm.model.endswith(":online")
 
 
-def test_claude_et_gpt_en_direct_gemini_par_openrouter():
+def test_gpt_en_direct_gemini_par_openrouter():
+    claude = "anthropic" if reglages.CLAUDE_EN_DIRECT else "openrouter"
     assert [budget.fournisseur(m) for m in reglages.PREVISIONNISTES] == [
-        "anthropic", "openai", "openrouter"
+        claude, "openai", "openrouter"
     ]
-    assert budget.fournisseurs_utilises() == {"anthropic", "openai", "openrouter"}
+    attendus = {"openai", "openrouter"} | ({"anthropic"} if reglages.CLAUDE_EN_DIRECT else set())
+    assert budget.fournisseurs_utilises() == attendus
 
 
 def test_tous_les_types_de_questions(monde):
@@ -471,6 +479,9 @@ def test_tri_par_urgence_sans_doublon():
 # ------------------------------------------ plafonds d'Anthropic et d'OpenAI
 
 
+DIRECTS = sorted(budget.fournisseurs_utilises() & set(reglages.PLAFONDS_DIRECTS))
+
+
 def lire_fichier_compteur():
     return json.loads(budget.chemin_du_compteur().read_text())
 
@@ -479,12 +490,12 @@ def test_depenses_directes_comptees_et_gardees(monde, monkeypatch):
     servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
     assert main.lancer("essai") == 0
     premier = lire_fichier_compteur()
-    assert premier["anthropic"] > 0 and premier["openai"] > 0
+    assert all(premier[nom] > 0 for nom in DIRECTS) and DIRECTS
     # Le réveil suivant repart du total gardé, même sans l'indication « nouveau ».
     monkeypatch.delenv("ORACLE_COMPTEUR_NOUVEAU")
     assert main.lancer("essai") == 0
     second = lire_fichier_compteur()
-    assert second["anthropic"] == pytest.approx(2 * premier["anthropic"])
+    assert second["openai"] == pytest.approx(2 * premier["openai"])
 
 
 def test_recherches_web_comptees():
@@ -516,7 +527,7 @@ def test_fichier_compteur_abime_rien_n_est_depense(monde, monkeypatch):
     assert monde.appels == []
 
 
-@pytest.mark.parametrize("nom", ["anthropic", "openai"])
+@pytest.mark.parametrize("nom", DIRECTS)
 def test_plafond_direct_atteint_rien_n_est_depense(monde, monkeypatch, tmp_path, nom):
     monkeypatch.setenv("ORACLE_ACTIF", "oui")
     sortie = tmp_path / "sortie"
@@ -543,9 +554,9 @@ def test_moins_de_questions_pres_du_plafond_direct(monde, monkeypatch):
 
 
 def test_appels_directs_bloques_des_le_plafond(monde):
-    budget.COMPTEUR_DIRECT.depense = {"anthropic": reglages.PLAFONDS_DIRECTS["anthropic"]}
+    budget.COMPTEUR_DIRECT.depense = {"openai": reglages.PLAFONDS_DIRECTS["openai"]}
     try:
-        llm = oracle.Oracle().get_llm("researcher", "llm")
+        llm = oracle.Oracle().get_llm("forecaster_2", "llm")
         with pytest.raises(budget.PlafondFournisseurAtteint):
             asyncio.run(llm._call_litellm("bonjour"))
         assert monde.appels == []
@@ -557,5 +568,5 @@ def test_bilan_montre_chaque_fournisseur(monde, monkeypatch, capsys):
     servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
     main.lancer("essai")
     texte = capsys.readouterr().out
-    assert "(anthropic)" in texte and "(openai)" in texte and "(OpenRouter)" in texte
-    assert "pendant ce réveil chez anthropic" in texte
+    assert all(f"({nom})" in texte for nom in DIRECTS) and "(OpenRouter)" in texte
+    assert "pendant ce réveil chez openai" in texte
