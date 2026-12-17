@@ -252,6 +252,9 @@ def relever_les_questions(tournois: list[int | str]) -> list[dict]:
 
 
 POLYMARKET = "https://gamma-api.polymarket.com/markets"
+# Marchés ouverts avant cette date seulement : ils ont eu le temps d'être
+# tranchés, et l'échantillon n'est pas fait que de paris du jour même.
+FIN_DES_OUVERTURES = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 
 def choisir_la_forme(requests):
@@ -280,7 +283,7 @@ def choisir_la_forme(requests):
         if lot and dates[-1] >= debut[:10]:
             return adresse, params
     raise RuntimeError("Aucune forme de requête Polymarket ne donne de marchés récents.")
-EXCLUS = (" vs. ", " vs ", "Up or Down", "O/U", "Spread:", "Over/Under")
+EXCLUS = (" vs. ", " vs ", "Up or Down", "O/U", "Spread:", "Over/Under", "Handicap")
 
 
 def relever_polymarket(maximum: int = 300) -> list[dict]:
@@ -300,7 +303,7 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
         "volume_num_min": 20000,
         "limit": 100,
     }
-    while len(gardes) < maximum and pages < 40:
+    while len(gardes) < maximum and pages < 400:
         pages += 1
         if forme is None:
             forme = choisir_la_forme(requests)
@@ -330,6 +333,7 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
                 issues != ["Yes", "No"]
                 or sorted(prix) != [0.0, 1.0]
                 or ouverture <= OUVERTES_APRES
+                or ouverture >= FIN_DES_OUVERTURES
                 or float(m.get("volumeNum") or m.get("volume") or 0) < 20000
                 or evenement in evenements
                 or any(x in m.get("question", "") for x in EXCLUS)
@@ -351,6 +355,9 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
             gardes.append({"type": "binary", "question": q.to_json()})
         if forme[0] != POLYMARKET and not curseur:
             break
+        debuts = [str(m.get("startDate", "")) for m in lot]
+        if debuts and max(debuts) < OUVERTES_APRES.strftime("%Y-%m-%d"):
+            break  # on est remonté avant septembre : fini.
     print(f"Polymarket : {len(gardes)} marchés gardés.")
     random.Random(GRAINE).shuffle(gardes)
     return gardes

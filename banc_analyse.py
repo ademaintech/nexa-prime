@@ -35,14 +35,15 @@ def charger(dossier: Path):
             ligne = json.loads(texte)
             if ligne.get("prevision") is not None:
                 estimations[(ligne["variante"], ligne["question"])].append(ligne)
-    # Une variante qui ne remplace qu'un modèle reprend les autres de « actuel ».
+    # Une variante qui n'a fait estimer qu'une partie des modèles reprend les
+    # autres de « actuel » (sauf le modèle qu'elle remplace).
     for (v, qid), lignes in list(estimations.items()):
-        remplaces = banc.REMPLACEMENTS.get(v, {})
-        if not remplaces:
+        if v == "actuel":
             continue
-        retires = {banc.reglages.PREVISIONNISTES[i] for i in remplaces}
+        remplaces = {banc.reglages.PREVISIONNISTES[i] for i in banc.REMPLACEMENTS.get(v, {})}
+        presents = {l["modele"] for l in lignes}
         for l in estimations.get(("actuel", qid), []):
-            if l["modele"] not in retires:
+            if l["modele"] not in remplaces and l["modele"] not in presents:
                 lignes.append({**l, "variante": v})
     return questions, estimations
 
