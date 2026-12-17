@@ -157,7 +157,8 @@ class Oracle(FallTemplateBot2026):
             if isinstance(resultat, BaseException):
                 erreurs.append(resultat)
                 logger.warning(
-                    f"Recherche « {titre} » en échec : {type(resultat).__name__}"
+                    f"Recherche « {titre} » en échec : {type(resultat).__name__} : "
+                    f"{str(resultat)[:400]}"
                 )
             else:
                 sections.append(f"## {titre}\n{resultat}")
