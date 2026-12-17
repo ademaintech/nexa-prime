@@ -22,6 +22,7 @@ from forecasting_tools import (
 )
 
 import budget
+import journal
 import main
 import oracle
 import reglages
@@ -165,6 +166,8 @@ def monde(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENAI_API_KEY", "faux")
     monkeypatch.setenv("ORACLE_COMPTEUR", str(tmp_path / "compteur" / "depenses.json"))
     monkeypatch.setenv("ORACLE_COMPTEUR_NOUVEAU", "oui")
+    monkeypatch.setenv("ORACLE_JOURNAL", str(tmp_path / "compteur" / "journal.csv"))
+    monkeypatch.setenv("ORACLE_ATTENTE", str(tmp_path / "attente" / "attente.csv"))
     for nom in ("ORACLE_ACTIF", "ORACLE_TOURNOIS", "GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
         monkeypatch.delenv(nom, raising=False)
     monkeypatch.chdir(tmp_path)
@@ -580,3 +583,66 @@ def test_bilan_montre_chaque_fournisseur(monde, monkeypatch, capsys):
     texte = capsys.readouterr().out
     assert all(f"({nom})" in texte for nom in DIRECTS) and "(OpenRouter)" in texte
     assert "pendant ce réveil chez openai" in texte
+
+
+# ------------------------------------------------------------------ journal
+
+
+def test_journal_une_ligne_par_question_avec_chaque_ia(monde, monkeypatch):
+    servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire(), question_choix()]})
+    assert main.lancer("essai") == 0
+    lignes = journal.lire(journal.chemin_public())
+    assert len(lignes) == 2
+    binaire = next(r for r in lignes if r["lien"].endswith("/1"))
+    assert binaire["prevision"] == "30.0 %"
+    assert binaire["Claude : réponse"] == "20.0 %"
+    assert binaire["GPT : réponse"] == "30.0 %"
+    assert binaire["Gemini : réponse"] == "70.0 %"
+    assert float(binaire["cout total $"]) > 0
+    assert float(binaire["cout recherche $"]) > 0
+    assert all(float(binaire[f"{n} : coût $"]) > 0 for n in journal.COLONNES_IA)
+    total = sum(
+        float(binaire[c]) for c in journal.COLONNES if c.endswith("$") and c != "cout total $"
+    )
+    assert total == pytest.approx(float(binaire["cout total $"]), abs=1e-3)
+    choix = next(r for r in lignes if r["lien"].endswith("/2"))
+    assert "Blue" in choix["prevision"] and "Red" in choix["Gemini : réponse"]
+
+
+def test_journal_dates_lisibles(monde, monkeypatch):
+    servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_date()]})
+    main.lancer("essai")
+    (r,) = journal.lire(journal.chemin_public())
+    assert "p10 2027-02-01" in r["Claude : réponse"]
+
+
+def test_journal_tournoi_cache_tant_que_la_question_est_ouverte(monde, monkeypatch):
+    monkeypatch.setenv("ORACLE_ACTIF", "oui")
+    monkeypatch.setenv("ORACLE_TOURNOIS", "1")
+    servir(monkeypatch, {1: [question_binaire()]})
+    assert main.lancer("tournoi") == 0
+    assert journal.lire(journal.chemin_public()) == []
+    (attente,) = journal.lire(journal.chemin_attente())
+    assert attente["prevision"] == "30.0 %"
+    # Une fois la question fermée, la ligne devient publique au réveil suivant.
+    attente["fermeture"] = "2020-01-01T00:00:00+00:00"
+    journal.ecrire(journal.chemin_attente(), [attente])
+    servir(monkeypatch, {1: []})
+    monkeypatch.setattr(
+        MetaculusClient, "get_question_by_url",
+        lambda self, url: type("Q", (), {"resolution_string": "no"})(),
+    )
+    main.lancer("tournoi")
+    assert journal.lire(journal.chemin_attente()) == []
+    (public,) = journal.lire(journal.chemin_public())
+    assert public["prevision"] == "30.0 %" and public["resultat"] == "no"
+
+
+def test_journal_en_panne_ne_bloque_pas_le_reveil(monde, monkeypatch, capsys):
+    def panne(*_):
+        raise OSError("disque plein")
+
+    monkeypatch.setattr(journal, "ranger", panne)
+    servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
+    assert main.lancer("essai") == 0
+    assert "Journal non mis à jour" in capsys.readouterr().out

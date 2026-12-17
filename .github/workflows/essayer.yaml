@@ -62,16 +62,15 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      - name: Garder le compteur des dépenses
+      - name: Garder le compteur des dépenses et le journal
         if: always()
         run: |
-          [ -f compteur/depenses.json ] || exit 0
           cd compteur
-          git add depenses.json
+          git add -A .
           git diff --cached --quiet && exit 0
           git -c user.name="Nexa Prime" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "Dépenses Anthropic et OpenAI"
+              commit -q -m "Dépenses et journal"
           git push origin compteur
       - name: Garder les explications
         if: always()

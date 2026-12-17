@@ -25,6 +25,7 @@ from pathlib import Path
 import requests
 from forecasting_tools import GeneralLlm, MonetaryCostManager
 
+import journal
 import reglages
 
 ADRESSE = "https://openrouter.ai/api/v1/key"
@@ -247,5 +248,6 @@ class LlmPlafonne(GeneralLlm):
         reponse = await super()._call_litellm(prompt)
         cout = cout_d_un_appel(self.model, reponse)
         PAR_MODELE.noter(self.model, reponse, cout)
+        journal.CARNET.noter_cout(self.model, cout)
         COMPTEUR_DIRECT.ajouter(nom, cout)
         return reponse

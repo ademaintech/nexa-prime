@@ -28,6 +28,7 @@ from forecasting_tools import (
     MonetaryCostManager,
 )
 
+import journal
 import reglages
 import budget as compteurs
 from budget import Budget, CompteurIllisible, lire_le_budget
@@ -164,6 +165,17 @@ def enregistrer_les_rapports(resultats: list) -> None:
             chemin.write_text(rapport.explanation, encoding="utf-8")
 
 
+def tenir_le_journal(mode, questions, resultats, client) -> None:
+    """Le journal ne doit jamais faire échouer un réveil."""
+    try:
+        journal.ranger(
+            mode, [journal.ligne(mode, q, r) for q, r in zip(questions, resultats)]
+        )
+        journal.completer_les_resultats(client)
+    except Exception as erreur:
+        print(f"⚠️ Journal non mis à jour ({type(erreur).__name__}).")
+
+
 def lancer(mode: str, max_questions: int | None = None) -> int:
     """Renvoie 0 si tout va bien, 1 s'il faut que quelqu'un regarde."""
     if mode == "tournoi" and not est_actif():
@@ -208,12 +220,14 @@ def lancer(mode: str, max_questions: int | None = None) -> int:
     )
     compteurs.COMPTEUR_DIRECT.depense = dict(budget.directs)
     compteurs.PAR_MODELE.lignes = {}
+    journal.CARNET.fiches = {}
     with MonetaryCostManager(budget.reste_total):
         resultats = asyncio.run(
             bot.forecast_questions(questions, return_exceptions=True)
         )
     if not en_tournoi:
         enregistrer_les_rapports(resultats)
+    tenir_le_journal(mode, questions, resultats, bot.metaculus_client)
     print(ecrire_le_bilan(mode, questions, resultats, problemes, budget))
 
     tout_va_bien = all(isinstance(r, ForecastReport) for r in resultats)

@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 
 import litellm
 from forecasting_tools import (
+    DateQuestion,
     FallTemplateBot2026,
     GeneralLlm,
     MetaculusClient,
@@ -28,6 +29,7 @@ from forecasting_tools import (
     clean_indents,
 )
 
+import journal
 import reglages
 from budget import LlmPlafonne
 
@@ -188,6 +190,14 @@ class Oracle(FallTemplateBot2026):
 
     ##################### Un modèle par estimation #####################
 
+    async def _run_individual_question(self, question):
+        # Pour le journal : chaque appel est compté à la question en cours.
+        jeton = journal.question_courante.set(question.page_url)
+        try:
+            return await super()._run_individual_question(question)
+        finally:
+            journal.question_courante.reset(jeton)
+
     async def _make_prediction(self, question: MetaculusQuestion, research: str):
         if _previsionniste.get() is not None:
             # Sous-question d'une question conditionnelle : on garde le modèle.
@@ -195,12 +205,21 @@ class Oracle(FallTemplateBot2026):
         carnet = await self._get_notepad(question)
         rang = carnet.note_entries.get("rang", 0)
         carnet.note_entries["rang"] = rang + 1
-        nom = f"forecaster_{rang % len(reglages.PREVISIONNISTES) + 1}"
+        indice = rang % len(reglages.PREVISIONNISTES)
+        nom = f"forecaster_{indice + 1}"
         jeton = _previsionniste.set(nom)
         try:
-            return await super()._make_prediction(question, research)
+            prevision = await super()._make_prediction(question, research)
         finally:
             _previsionniste.reset(jeton)
+        journal.CARNET.noter_reponse(
+            question.page_url,
+            reglages.PREVISIONNISTES[indice],
+            journal.en_texte(
+                prevision.prediction_value, isinstance(question, DateQuestion)
+            ),
+        )
+        return prevision
 
     def get_llm(self, purpose: str = "default", guarantee_type=None):
         if purpose == "default":

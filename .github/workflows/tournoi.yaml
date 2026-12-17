@@ -50,6 +50,14 @@ jobs:
           else
             echo "Branche compteur illisible." && exit 1
           fi
+      # Prévisions du tournoi encore ouvertes : gardées hors du dépôt public
+      # (règlement), dans le cache de GitHub, jusqu'à la fermeture de la question.
+      - name: Lire les prévisions en attente
+        uses: actions/cache/restore@v4
+        with:
+          path: attente
+          key: attente-${{ github.run_id }}
+          restore-keys: attente-
       - name: Prévoir
         id: prevoir
         run: uv run --no-dev python main.py --mode tournoi
@@ -60,16 +68,21 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      - name: Garder le compteur des dépenses
+      - name: Garder les prévisions en attente
+        if: always() && hashFiles('attente/attente.csv') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: attente
+          key: attente-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Garder le compteur des dépenses et le journal
         if: always()
         run: |
-          [ -f compteur/depenses.json ] || exit 0
           cd compteur
-          git add depenses.json
+          git add -A .
           git diff --cached --quiet && exit 0
           git -c user.name="Nexa Prime" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "Dépenses Anthropic et OpenAI"
+              commit -q -m "Dépenses et journal"
           git push origin compteur
 
   # Plafond atteint : on coupe les réveils, et l'échec volontaire fait envoyer un
