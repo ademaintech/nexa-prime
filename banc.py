@@ -219,9 +219,17 @@ def relever_les_questions(tournois: list[int | str]) -> list[dict]:
         print(f"Tournoi {tournoi} : {len(lot)} questions résolues.")
         trouvees += lot
     uniques = {}
+    ecartees: dict[str, int] = {}
     for q in trouvees:
-        if q.open_time and q.open_time > OUVERTES_APRES and resolution_utilisable(q):
+        if not q.open_time or q.open_time <= OUVERTES_APRES:
+            raison = "ouverte trop tôt"
+        elif not resolution_utilisable(q):
+            raison = f"résolution inutilisable ({str(q.resolution_string)[:20]})"
+        else:
             uniques.setdefault(q.id_of_question, q)
+            continue
+        ecartees[raison] = ecartees.get(raison, 0) + 1
+    print(f"Écartées : {ecartees}")
     questions = sorted(uniques.values(), key=lambda q: q.id_of_question)
     # Ordre tiré au hasard une fois pour toutes : « les 30 premières » est un
     # échantillon représentatif, le même pour toutes les variantes.
