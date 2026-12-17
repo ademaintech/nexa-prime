@@ -1,34 +1,10 @@
 {
   "note": "Chaque modification de ce fichier sur la branche de travail lance le banc d'essai dans GitHub. Les étapes s'enchaînent dans l'ordre.",
-  "essai": 10,
+  "essai": 11,
   "etapes": [
     {
       "etape": "questions",
       "tournois": "polymarket"
-    },
-    {
-      "etape": "estimer",
-      "variante": "actuel",
-      "questions": 30,
-      "repetitions": 1,
-      "modeles": "0,1,2",
-      "plafond": 1.5
-    },
-    {
-      "etape": "estimer",
-      "variante": "fort",
-      "questions": 30,
-      "repetitions": 1,
-      "modeles": "0,1",
-      "plafond": 1.0
-    },
-    {
-      "etape": "estimer",
-      "variante": "opus",
-      "questions": 30,
-      "repetitions": 1,
-      "modeles": "0",
-      "plafond": 1.0
     }
   ]
 }

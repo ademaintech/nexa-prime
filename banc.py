@@ -297,6 +297,7 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
     import requests
 
     gardes, evenements, curseur, pages, forme = [], set(), None, 0, None
+    rejets: dict[str, int] = {}
     parametres = {
         "closed": "true",
         "start_date_min": OUVERTES_APRES.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -329,15 +330,18 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
             except Exception:
                 continue
             evenement = (m.get("events") or [{}])[0].get("id") or m.get("id")
-            if (
-                issues != ["Yes", "No"]
-                or sorted(prix) != [0.0, 1.0]
-                or ouverture <= OUVERTES_APRES
-                or ouverture >= FIN_DES_OUVERTURES
-                or float(m.get("volumeNum") or m.get("volume") or 0) < 20000
-                or evenement in evenements
-                or any(x in m.get("question", "") for x in EXCLUS)
-            ):
+            raison = (
+                "pas oui/non" if issues != ["Yes", "No"]
+                else "pas tranché" if sorted(prix) != [0.0, 1.0]
+                else "trop tôt" if ouverture <= OUVERTES_APRES
+                else "trop récent" if ouverture >= FIN_DES_OUVERTURES
+                else "petit volume" if float(m.get("volumeNum") or m.get("volume") or 0) < 20000
+                else "même événement" if evenement in evenements
+                else "sport ou hausse/baisse" if any(x in m.get("question", "") for x in EXCLUS)
+                else None
+            )
+            if raison:
+                rejets[raison] = rejets.get(raison, 0) + 1
                 continue
             evenements.add(evenement)
             q = BinaryQuestion(
@@ -356,9 +360,11 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
         if forme[0] != POLYMARKET and not curseur:
             break
         debuts = [str(m.get("startDate", "")) for m in lot]
+        if pages % 50 == 1:
+            print(f"Page {pages} : débuts de {min(debuts)[:10]} à {max(debuts)[:10]}")
         if debuts and max(debuts) < OUVERTES_APRES.strftime("%Y-%m-%d"):
             break  # on est remonté avant septembre : fini.
-    print(f"Polymarket : {len(gardes)} marchés gardés.")
+    print(f"Polymarket : {len(gardes)} marchés gardés, {pages} pages lues, rejets : {rejets}")
     random.Random(GRAINE).shuffle(gardes)
     return gardes
 
