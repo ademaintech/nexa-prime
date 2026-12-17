@@ -208,18 +208,23 @@ def relever_les_questions(tournois: list[int | str]) -> list[dict]:
     client = MetaculusClient()
     trouvees = []
     for tournoi in tournois:
+        # « public » : toutes les questions publiques de Metaculus (hors tournoi
+        # des bots, dont les réponses restent cachées jusqu'à la fin de saison).
         filtre = ApiFilter(
-            allowed_tournaments=[tournoi],
+            allowed_tournaments=None if tournoi == "public" else [tournoi],
             allowed_statuses=["resolved"],
             allowed_types=["binary", "multiple_choice", "numeric", "discrete", "date"],
             group_question_mode="unpack_subquestions",
             open_time_gt=OUVERTES_APRES,
         )
-        lot = asyncio.run(client.get_questions_matching_filter(filtre, num_questions=2000, error_if_question_target_missed=False))
+        lot = asyncio.run(
+            client.get_questions_matching_filter(
+                filtre, num_questions=400, error_if_question_target_missed=False
+            )
+        )
         print(f"Tournoi {tournoi} : {len(lot)} questions résolues.")
         trouvees += lot
-    # La liste de l'API ne donne pas toujours la réponse : on relit alors
-    # chaque question une par une.
+    # Diagnostic : la liste ne donne aucune réponse.
     if trouvees and all(q.resolution_string is None for q in trouvees):
         exemple = trouvees[0].api_json.get("question", {})
         print(f"Champs : {sorted(exemple)}")
@@ -227,16 +232,6 @@ def relever_les_questions(tournois: list[int | str]) -> list[dict]:
               f"resolution_set_time : {exemple.get('resolution_set_time')} ; "
               f"post status : {trouvees[0].api_json.get('status')} ; "
               f"resolved : {trouvees[0].api_json.get('resolved')}")
-        relues = []
-        for q in trouvees:
-            try:
-                relue = client.get_question_by_post_id(q.id_of_post)
-                if isinstance(relue, list):
-                    relue = next((r for r in relue if r.id_of_question == q.id_of_question), q)
-                relues.append(relue)
-            except Exception as erreur:
-                print(f"Question {q.id_of_post} illisible ({type(erreur).__name__})")
-        trouvees = relues
     uniques = {}
     ecartees: dict[str, int] = {}
     for q in trouvees:
