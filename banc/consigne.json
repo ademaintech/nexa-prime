@@ -3,31 +3,7 @@
   "etapes": [
     {
       "etape": "questions"
-    },
-    {
-      "etape": "estimer",
-      "variante": "actuel",
-      "questions": 10,
-      "repetitions": 1,
-      "modeles": "0,1,2",
-      "plafond": 1.0
-    },
-    {
-      "etape": "estimer",
-      "variante": "fort",
-      "questions": 10,
-      "repetitions": 1,
-      "modeles": "0,1,2",
-      "plafond": 2.0
-    },
-    {
-      "etape": "estimer",
-      "variante": "opus",
-      "questions": 10,
-      "repetitions": 1,
-      "modeles": "0",
-      "plafond": 1.0
     }
   ],
-  "essai": 3
+  "essai": 4
 }

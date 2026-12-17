@@ -222,7 +222,11 @@ def relever_les_questions(tournois: list[int | str]) -> list[dict]:
     # chaque question une par une.
     if trouvees and all(q.resolution_string is None for q in trouvees):
         exemple = trouvees[0].api_json.get("question", {})
-        print(f"Champs d'une question de la liste : {sorted(exemple)[:60]}")
+        print(f"Champs : {sorted(exemple)}")
+        print(f"Statut : {exemple.get('status')} ; resolution : {exemple.get('resolution')!r} ; "
+              f"resolution_set_time : {exemple.get('resolution_set_time')} ; "
+              f"post status : {trouvees[0].api_json.get('status')} ; "
+              f"resolved : {trouvees[0].api_json.get('resolved')}")
         relues = []
         for q in trouvees:
             try:
