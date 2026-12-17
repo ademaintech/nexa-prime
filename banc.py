@@ -252,6 +252,34 @@ def relever_les_questions(tournois: list[int | str]) -> list[dict]:
 
 
 POLYMARKET = "https://gamma-api.polymarket.com/markets"
+
+
+def choisir_la_forme(requests):
+    """L'API de Polymarket refuse certains filtres : on garde la première forme
+    de requête qui renvoie des marchés récents."""
+    debut = OUVERTES_APRES.strftime("%Y-%m-%dT%H:%M:%SZ")
+    formes = [
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "start_date_min": debut}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "end_date_min": debut}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "order": "id", "ascending": "false"}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "order": "startDate", "ascending": "false"}),
+        (POLYMARKET, {"closed": "true", "limit": 100, "end_date_min": debut}),
+        (POLYMARKET, {"closed": "true", "limit": 100, "order": "id", "ascending": "false"}),
+    ]
+    for adresse, params in formes:
+        try:
+            r = requests.get(adresse, params=params, timeout=60)
+            d = r.json() if r.ok else None
+        except Exception as erreur:
+            print(f"Polymarket {params} : {type(erreur).__name__}")
+            continue
+        lot = (d.get("markets") or d.get("data") or []) if isinstance(d, dict) else (d or [])
+        dates = sorted(str(m.get("startDate", ""))[:10] for m in lot)
+        print(f"Polymarket {adresse[-6:]} {params} : {r.status_code}, {len(lot)} marchés, "
+              f"débuts {dates[:1]}…{dates[-1:]}")
+        if lot and dates[-1] >= debut[:10]:
+            return adresse, params
+    raise RuntimeError("Aucune forme de requête Polymarket ne donne de marchés récents.")
 EXCLUS = (" vs. ", " vs ", "Up or Down", "O/U", "Spread:", "Over/Under")
 
 
@@ -265,7 +293,7 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
     """
     import requests
 
-    gardes, evenements, curseur, pages = [], set(), None, 0
+    gardes, evenements, curseur, pages, forme = [], set(), None, 0, None
     parametres = {
         "closed": "true",
         "start_date_min": OUVERTES_APRES.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -274,20 +302,13 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
     }
     while len(gardes) < maximum and pages < 40:
         pages += 1
-        suite = {"after_cursor": curseur} if curseur else {}
-        # L'API a changé plusieurs fois : on essaie du plus précis au plus simple.
-        essais = [
-            (POLYMARKET + "/keyset", {**parametres, **suite}),
-            (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, **suite}),
-            (POLYMARKET, {"closed": "true", "limit": 100, "offset": (pages - 1) * 100,
-                          "order": "startDate", "ascending": "false"}),
-        ]
-        for adresse, params in essais:
-            reponse = requests.get(adresse, params=params, timeout=60)
-            if pages == 1:
-                print(f"Polymarket {adresse} {params} : {reponse.status_code} {reponse.text[:200]!r}")
-            if reponse.ok:
-                break
+        if forme is None:
+            forme = choisir_la_forme(requests)
+        if forme[0] == POLYMARKET:
+            suite = {"offset": (pages - 1) * 100}
+        else:
+            suite = {"after_cursor": curseur} if curseur else {}
+        reponse = requests.get(forme[0], params={**forme[1], **suite}, timeout=60)
         reponse.raise_for_status()
         donnees = reponse.json()
         if isinstance(donnees, dict):
@@ -309,6 +330,7 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
                 issues != ["Yes", "No"]
                 or sorted(prix) != [0.0, 1.0]
                 or ouverture <= OUVERTES_APRES
+                or float(m.get("volumeNum") or m.get("volume") or 0) < 20000
                 or evenement in evenements
                 or any(x in m.get("question", "") for x in EXCLUS)
             ):
@@ -327,7 +349,7 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
                 resolution_string="yes" if prix[0] == 1.0 else "no",
             )
             gardes.append({"type": "binary", "question": q.to_json()})
-        if not curseur:
+        if forme[0] != POLYMARKET and not curseur:
             break
     print(f"Polymarket : {len(gardes)} marchés gardés.")
     random.Random(GRAINE).shuffle(gardes)
