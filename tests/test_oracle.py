@@ -614,6 +614,14 @@ def test_journal_dates_lisibles(monde, monkeypatch):
     main.lancer("essai")
     (r,) = journal.lire(journal.chemin_public())
     assert "p10 2027-02-01" in r["Claude : réponse"]
+    assert r["prevision"].startswith("p10 2027-") and r["prevision"].count(";") == 5
+
+
+def test_journal_nombre_final_en_six_percentiles(monde, monkeypatch):
+    servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_nombre()]})
+    main.lancer("essai")
+    (r,) = journal.lire(journal.chemin_public())
+    assert r["prevision"].startswith("p10 ") and r["prevision"].count(";") == 5
 
 
 def test_journal_tournoi_cache_tant_que_la_question_est_ouverte(monde, monkeypatch):

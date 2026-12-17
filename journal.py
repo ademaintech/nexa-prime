@@ -76,6 +76,25 @@ def en_texte(valeur: object, est_une_date: bool = False) -> str:
     return str(valeur)
 
 
+def finale_lisible(rapport) -> str:
+    """« 10.00% chance of value below X » → « p10 X »."""
+    import re
+
+    texte = rapport.make_readable_prediction(rapport.prediction)
+    morceaux = re.findall(r"([\d.]+)% chance of value below (.+)", texte)
+    if not morceaux:
+        return " ; ".join(texte.split())
+    sortie = []
+    for pourcent, valeur in morceaux:
+        valeur = valeur.strip().replace(" 00:00:00 UTC", "")
+        try:
+            valeur = f"{float(valeur):.4g}"
+        except ValueError:
+            valeur = valeur.replace(" UTC", "")[:10]
+        sortie.append(f"p{round(float(pourcent))} {valeur}")
+    return " ; ".join(sortie)
+
+
 @dataclass
 class Fiche:
     reponses: dict[str, str] = field(default_factory=dict)  # nom court → texte
@@ -113,6 +132,9 @@ def ligne(mode: str, question, rapport) -> dict[str, str]:
     est_une_date = isinstance(question, DateQuestion)
     if isinstance(rapport, ForecastReport):
         prevision = en_texte(rapport.prediction, est_une_date)
+        if getattr(rapport.prediction, "declared_percentiles", None):
+            # La courbe finale a 201 points : on garde les 6 percentiles lisibles.
+            prevision = finale_lisible(rapport)
     else:
         prevision = f"échec ({type(rapport).__name__})"
     couts = fiche.couts
