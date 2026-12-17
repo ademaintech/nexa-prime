@@ -297,7 +297,18 @@ def choisir_la_forme(requests):
         if lot and recentes >= 10:
             return adresse, params
     raise RuntimeError("Aucune forme de requête Polymarket ne donne de marchés récents.")
-EXCLUS = (" vs. ", " vs ", "Up or Down", "O/U", "Spread:", "Over/Under", "Handicap")
+import re
+
+# Paris sportifs, météo, scores exacts : rien de tel au tournoi Metaculus.
+EXCLUS_RE = re.compile(
+    r" vs\.? |Up or Down|O/U|Spread|Over/Under|Handicap|Exact Score|halftime|"
+    r"win on \d{4}-\d\d-\d\d|temperature|both teams|goals|points scored|"
+    r"\bdraw\b|FIFA|UEFA|NBA|NFL|NHL|MLB|UFC|Premier League|Grand Prix|tennis|"
+    r"\bvs\b|Map \d|Game \d|Set \d",
+    re.IGNORECASE,
+)
+CRYPTO_RE = re.compile(r"Bitcoin|Ethereum|Solana|XRP|BTC|ETH|Dogecoin|crypto", re.IGNORECASE)
+MAX_CRYPTO = 20
 
 
 def relever_polymarket(maximum: int = 300) -> list[dict]:
@@ -312,13 +323,14 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
 
     gardes, evenements, curseur, pages, forme = [], set(), None, 0, None
     rejets: dict[str, int] = {}
+    crypto = 0
     parametres = {
         "closed": "true",
         "start_date_min": OUVERTES_APRES.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "volume_num_min": 20000,
         "limit": 100,
     }
-    while len(gardes) < maximum and pages < 400:
+    while len(gardes) < maximum and pages < 2000:
         pages += 1
         if forme is None:
             forme = choisir_la_forme(requests)
@@ -351,13 +363,15 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
                 else "trop récent" if ouverture >= FIN_DES_OUVERTURES
                 else "petit volume" if float(m.get("volumeNum") or m.get("volume") or 0) < 20000
                 else "même événement" if evenement in evenements
-                else "sport ou hausse/baisse" if any(x in m.get("question", "") for x in EXCLUS)
+                else "sport ou météo" if EXCLUS_RE.search(m.get("question", ""))
+                else "trop de crypto" if CRYPTO_RE.search(m.get("question", "")) and crypto >= MAX_CRYPTO
                 else None
             )
             if raison:
                 rejets[raison] = rejets.get(raison, 0) + 1
                 continue
             evenements.add(evenement)
+            crypto += bool(CRYPTO_RE.search(m.get("question", "")))
             q = BinaryQuestion(
                 question_text=m["question"],
                 background_info="",
@@ -374,7 +388,7 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
         if forme[0] != POLYMARKET and not curseur:
             break
         debuts = [str(m.get("startDate", "")) for m in lot]
-        if pages % 50 == 1:
+        if pages % 200 == 1:
             print(f"Page {pages} : débuts de {min(debuts)[:10]} à {max(debuts)[:10]}")
         if debuts and max(debuts) < OUVERTES_APRES.strftime("%Y-%m-%d"):
             break  # on est remonté avant septembre : fini.
