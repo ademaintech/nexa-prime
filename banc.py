@@ -266,17 +266,15 @@ def relever_polymarket(maximum: int = 300) -> list[dict]:
     import requests
 
     gardes, evenements, decalage = [], set(), 0
-    while len(gardes) < maximum and decalage < 5000:
+    while len(gardes) < maximum and decalage < 3000:
         reponse = requests.get(
             POLYMARKET,
             params={
                 "closed": "true",
-                "start_date_min": OUVERTES_APRES.isoformat(),
+                "start_date_min": OUVERTES_APRES.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "volume_num_min": 20000,
-                "limit": 500,
+                "limit": 100,
                 "offset": decalage,
-                "order": "id",
-                "ascending": "true",
             },
             timeout=60,
         )
