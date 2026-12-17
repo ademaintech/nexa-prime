@@ -21,6 +21,8 @@ from pathlib import Path
 warnings.filterwarnings("ignore", message=r".*does not support cost tracking.*")
 logging.getLogger("forecasting_tools.ai_models.model_tracker").setLevel(logging.ERROR)
 
+import litellm
+from litellm.integrations.custom_logger import CustomLogger
 from forecasting_tools import (
     ForecastReport,
     MetaculusClient,
@@ -34,6 +36,45 @@ from oracle import Oracle
 
 MODES = ("essai", "repetition", "tournoi")
 DOSSIER_RAPPORTS = Path("rapports")
+
+
+class CompteParModele(CustomLogger):
+    """Additionne, pour chaque modèle, le nombre d'appels, de jetons et le coût."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lignes: dict[str, list[float]] = {}
+
+    def _noter(self, kwargs, reponse) -> None:
+        modele = str(kwargs.get("model", "?"))
+        usage = getattr(reponse, "usage", None)
+        ligne = self.lignes.setdefault(modele, [0, 0, 0, 0.0])
+        ligne[0] += 1
+        ligne[1] += getattr(usage, "prompt_tokens", 0) or 0
+        ligne[2] += getattr(usage, "completion_tokens", 0) or 0
+        ligne[3] += kwargs.get("response_cost") or 0.0
+
+    def log_success_event(self, kwargs, response_obj, start_time, end_time):
+        self._noter(kwargs, response_obj)
+
+    async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
+        self._noter(kwargs, response_obj)
+
+    def en_clair(self) -> list[str]:
+        if not self.lignes:
+            return []
+        lignes = ["", "Coût par modèle (appels, jetons lus, jetons écrits, coût) :"]
+        for modele, (n, entree, sortie, cout) in sorted(
+            self.lignes.items(), key=lambda kv: -kv[1][3]
+        ):
+            lignes.append(
+                f"- {modele} : {n:.0f} appels, {entree:.0f} lus, "
+                f"{sortie:.0f} écrits, {cout:.3f} $"
+            )
+        return lignes
+
+
+COMPTE = CompteParModele()
 
 
 def est_actif() -> bool:
@@ -142,6 +183,7 @@ def ecrire_le_bilan(
             lignes.append(f"  ({len(resultat.errors)} estimation(s) écartée(s))")
     if questions:
         lignes += ["", f"Coût estimé de ce réveil : {cout:.2f} $"]
+        lignes += COMPTE.en_clair()
     lignes += ["", budget.en_clair()]
     if budget.reste_cle is None:
         lignes.append(
@@ -161,7 +203,7 @@ def enregistrer_les_rapports(resultats: list) -> None:
             chemin.write_text(rapport.explanation, encoding="utf-8")
 
 
-def lancer(mode: str) -> int:
+def lancer(mode: str, max_questions: int | None = None) -> int:
     """Renvoie 0 si tout va bien, 1 s'il faut que quelqu'un regarde."""
     if mode == "tournoi" and not est_actif():
         print("L'Oracle est en pause (ORACLE_ACTIF ne vaut pas « oui »). Rien à faire.")
@@ -187,6 +229,8 @@ def lancer(mode: str) -> int:
         # En tournoi, c'est tournoi.yaml qui prévient, une seule fois.
         return 0 if en_tournoi else 1
 
+    if COMPTE not in litellm.callbacks:
+        litellm.callbacks.append(COMPTE)
     bot = Oracle(publier=mode != "essai")
     trouvees, problemes = charger_les_questions(
         bot.metaculus_client, tournois_vises(mode)
@@ -199,7 +243,7 @@ def lancer(mode: str) -> int:
             (
                 reglages.MAX_QUESTIONS_TOURNOI
                 if en_tournoi
-                else reglages.MAX_QUESTIONS_ESSAI
+                else (max_questions or reglages.MAX_QUESTIONS_ESSAI)
             ),
         ),
     )
@@ -218,9 +262,14 @@ def lancer(mode: str) -> int:
 if __name__ == "__main__":
     analyseur = argparse.ArgumentParser(description="Lance l'Oracle")
     analyseur.add_argument("--mode", choices=MODES, default="essai")
-    mode_choisi = analyseur.parse_args().mode
+    analyseur.add_argument(
+        "--questions", type=int, default=None,
+        help="essai et répétition : nombre maximal de questions",
+    )
+    arguments = analyseur.parse_args()
+    mode_choisi = arguments.mode
     logging.basicConfig(
         level=logging.WARNING if mode_choisi == "tournoi" else logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
     )
-    sys.exit(lancer(mode_choisi))
+    sys.exit(lancer(mode_choisi, arguments.questions))

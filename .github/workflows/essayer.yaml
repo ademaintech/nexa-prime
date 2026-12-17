@@ -9,6 +9,11 @@ on:
         type: choice
         options: [essai, repetition]
         default: essai
+      questions:
+        description: "Nombre maximal de questions (1 à 6)"
+        type: choice
+        options: ["6", "2", "1"]
+        default: "6"
 
 permissions:
   contents: read
@@ -30,9 +35,10 @@ jobs:
       - name: Vérifier le bot (sans dépense)
         run: uv run pytest -q -W ignore
       - name: Lancer
-        run: uv run python main.py --mode "$MODE"
+        run: uv run python main.py --mode "$MODE" --questions "$QUESTIONS"
         env:
           MODE: ${{ inputs.mode }}
+          QUESTIONS: ${{ inputs.questions }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       - name: Garder les explications
