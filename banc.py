@@ -264,7 +264,12 @@ def choisir_la_forme(requests):
     fin_min, fin_max = "2026-10-01T00:00:00Z", "2026-12-12T00:00:00Z"
     formes = [
         (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "end_date_min": fin_min,
-                                  "end_date_max": fin_max, "volume_num_min": 20000}),
+                                  "end_date_max": fin_max, "volume_num_min": 20000,
+                                  "order": "id", "ascending": "false"}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "end_date_min": fin_min,
+                                  "end_date_max": fin_max, "order": "id", "ascending": "false"}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "volume_num_min": 20000,
+                                  "order": "id", "ascending": "false"}),
         (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "end_date_min": fin_min,
                                   "end_date_max": fin_max, "liquidity_num_min": 5000}),
         (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "end_date_min": fin_min,
