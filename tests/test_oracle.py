@@ -253,6 +253,16 @@ def test_tous_les_types_de_questions(monde):
     assert len(prevoir(question_date()).prediction.get_cdf()) == 201
 
 
+def test_borne_ouverte_peut_etre_depassee(monde):
+    prevoir(question_date())  # borne haute ouverte
+    consignes = [c for m, c in monde.appels if m in reglages.PREVISIONNISTES]
+    assert consignes and all("upper bound is open" in c for c in consignes)
+    monde.appels.clear()
+    prevoir(question_nombre())  # borne basse fermée, haute ouverte
+    consignes = [c for m, c in monde.appels if m in reglages.PREVISIONNISTES]
+    assert all("lower bound is open" not in c for c in consignes)
+
+
 def test_un_modele_en_panne_ne_bloque_pas(monde):
     monde.pannes.add(GEMINI)
     rapport = prevoir(question_binaire())

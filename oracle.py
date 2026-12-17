@@ -207,6 +207,32 @@ class Oracle(FallTemplateBot2026):
             purpose = _previsionniste.get() or purpose
         return super().get_llm(purpose, guarantee_type)
 
+    ######################## Bornes ouvertes ########################
+
+    def _create_upper_and_lower_bound_messages(self, question):
+        """
+        Le modèle officiel dit seulement que le créateur « pense » que la valeur
+        ne dépasse pas une borne ouverte. Les modèles s'y arrêtaient alors tous
+        (ex. : six percentiles sur la même date limite), et la courbe envoyée à
+        Metaculus en devenait déformée. On précise qu'une borne ouverte peut être
+        dépassée et que les valeurs doivent toujours augmenter.
+        """
+        haut, bas = super()._create_upper_and_lower_bound_messages(question)
+        ouvertes = []
+        if question.open_upper_bound:
+            ouvertes.append("upper")
+        if question.open_lower_bound:
+            ouvertes.append("lower")
+        if ouvertes:
+            haut += (
+                f" The {' and '.join(ouvertes)} bound is open: outcomes beyond it"
+                " are possible and are scored. If you think the outcome is likely"
+                " beyond an open bound, put your percentiles beyond it at the"
+                " values you actually expect. Never repeat the same value: each"
+                " percentile must be strictly greater than the previous one."
+            )
+        return haut, bas
+
     async def _multiple_choice_prompt_to_forecast(self, question, prompt):
         prevision = await super()._multiple_choice_prompt_to_forecast(question, prompt)
         noms = [o.option_name for o in prevision.prediction_value.predicted_options]
