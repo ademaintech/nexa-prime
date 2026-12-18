@@ -31,6 +31,7 @@ from forecasting_tools import (
     clean_indents,
 )
 
+import donnees
 import journal
 import reglages
 from budget import LlmPlafonne
@@ -154,7 +155,8 @@ class Oracle(FallTemplateBot2026):
                 """,
         }
         async with self._concurrency_limiter:
-            resultats = await asyncio.gather(
+            chiffres, *resultats = await asyncio.gather(
+                self._donnees(question),
                 *[
                     chercheur.invoke(self._consigne_recherche(question, consigne))
                     for consigne in consignes.values()
@@ -176,7 +178,25 @@ class Oracle(FallTemplateBot2026):
             # Sans aucune information fraîche, mieux vaut réessayer au prochain
             # réveil que publier une estimation à l'aveugle.
             raise RuntimeError("Les deux recherches web ont échoué") from erreurs[0]
+        if isinstance(chiffres, str) and chiffres:
+            sections.append(chiffres)
         return "\n\n".join(sections)
+
+    async def _donnees(self, question: MetaculusQuestion) -> str:
+        if not reglages.DONNEES_CHIFFREES:
+            return ""
+        try:
+            texte = await asyncio.wait_for(
+                donnees.rassembler(question, self.get_llm("summarizer", "llm")), 60
+            )
+        except Exception as erreur:  # noqa: BLE001
+            logger.warning(f"Données chiffrées en échec : {type(erreur).__name__}")
+            return ""
+        logger.info(
+            f"Données chiffrées pour {question.page_url} : "
+            f"{texte[:1500] if texte else 'aucune'}"
+        )
+        return texte
 
     @staticmethod
     def _consigne_recherche(question: MetaculusQuestion, consigne: str) -> str:
