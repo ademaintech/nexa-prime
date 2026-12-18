@@ -251,6 +251,152 @@ def relever_les_questions(tournois: list[int | str]) -> list[dict]:
     return [{"type": type_de(q), "question": q.to_json()} for q in questions]
 
 
+POLYMARKET = "https://gamma-api.polymarket.com/markets"
+# Marchés ouverts avant cette date seulement : ils ont eu le temps d'être
+# tranchés, et l'échantillon n'est pas fait que de paris du jour même.
+FIN_DES_OUVERTURES = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+def choisir_la_forme(requests):
+    """L'API de Polymarket refuse certains filtres : on garde la première forme
+    de requête qui renvoie des marchés récents."""
+    debut = OUVERTES_APRES.strftime("%Y-%m-%dT%H:%M:%SZ")
+    fin_min, fin_max = "2026-10-01T00:00:00Z", "2026-12-12T00:00:00Z"
+    formes = [
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "end_date_min": fin_min,
+                                  "end_date_max": fin_max, "volume_num_min": 20000,
+                                  "order": "id", "ascending": "false"}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "end_date_min": fin_min,
+                                  "end_date_max": fin_max, "order": "id", "ascending": "false"}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "volume_num_min": 20000,
+                                  "order": "id", "ascending": "false"}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "end_date_min": fin_min,
+                                  "end_date_max": fin_max, "liquidity_num_min": 5000}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "end_date_min": fin_min,
+                                  "end_date_max": fin_max}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "start_date_min": debut}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "end_date_min": debut}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "order": "id", "ascending": "false"}),
+        (POLYMARKET + "/keyset", {"closed": "true", "limit": 100, "order": "startDate", "ascending": "false"}),
+        (POLYMARKET, {"closed": "true", "limit": 100, "end_date_min": debut}),
+        (POLYMARKET, {"closed": "true", "limit": 100, "order": "id", "ascending": "false"}),
+    ]
+    for adresse, params in formes:
+        try:
+            r = requests.get(adresse, params=params, timeout=60)
+            d = r.json() if r.ok else None
+        except Exception as erreur:
+            print(f"Polymarket {params} : {type(erreur).__name__}")
+            continue
+        lot = (d.get("markets") or d.get("data") or []) if isinstance(d, dict) else (d or [])
+        dates = sorted(str(m.get("startDate", ""))[:10] for m in lot)
+        print(f"Polymarket {adresse[-6:]} {params} : {r.status_code}, {len(lot)} marchés, "
+              f"débuts {dates[:1]}…{dates[-1:]}")
+        recentes = sum(1 for d in dates if d >= debut[:10])
+        print(f"   dont {recentes} ouverts après {debut[:10]}")
+        if lot and recentes >= 10:
+            return adresse, params
+    raise RuntimeError("Aucune forme de requête Polymarket ne donne de marchés récents.")
+import re
+
+# Paris sportifs, météo, scores exacts : rien de tel au tournoi Metaculus.
+EXCLUS_RE = re.compile(
+    r" vs\.? |Up or Down|O/U|Spread|Over/Under|Handicap|Exact Score|halftime|"
+    r"win on \d{4}-\d\d-\d\d|temperature|both teams|goals|points scored|"
+    r"\bdraw\b|FIFA|UEFA|NBA|NFL|NHL|MLB|UFC|Premier League|Grand Prix|tennis|"
+    r"\bvs\b|Map \d|Game \d|Set \d",
+    re.IGNORECASE,
+)
+CRYPTO_RE = re.compile(r"Bitcoin|Ethereum|Solana|XRP|BTC|ETH|Dogecoin|crypto", re.IGNORECASE)
+MAX_CRYPTO = 20
+
+
+def relever_polymarket(maximum: int = 300) -> list[dict]:
+    """
+    Marchés Polymarket oui/non déjà tranchés, ouverts après la fin des
+    connaissances des modèles. Metaculus cache les réponses aux comptes de bot :
+    Polymarket donne ici de vraies questions courtes avec leur résultat.
+    Un seul marché par événement, et sans les paris sportifs ou « hausse ou
+    baisse », trop éloignés des questions du tournoi.
+    """
+    import requests
+
+    gardes, evenements, curseur, pages, forme = [], set(), None, 0, None
+    rejets: dict[str, int] = {}
+    crypto = 0
+    parametres = {
+        "closed": "true",
+        "start_date_min": OUVERTES_APRES.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "volume_num_min": 20000,
+        "limit": 100,
+    }
+    while len(gardes) < maximum and pages < 2000:
+        pages += 1
+        if forme is None:
+            forme = choisir_la_forme(requests)
+        if forme[0] == POLYMARKET:
+            suite = {"offset": (pages - 1) * 100}
+        else:
+            suite = {"after_cursor": curseur} if curseur else {}
+        reponse = requests.get(forme[0], params={**forme[1], **suite}, timeout=60)
+        reponse.raise_for_status()
+        donnees = reponse.json()
+        if isinstance(donnees, dict):
+            lot = donnees.get("markets") or donnees.get("data") or []
+            curseur = donnees.get("next_cursor") or donnees.get("nextCursor")
+        else:
+            lot, curseur = donnees, None
+        if not lot:
+            break
+        for m in lot:
+            try:
+                issues = json.loads(m.get("outcomes") or "[]")
+                prix = [float(x) for x in json.loads(m.get("outcomePrices") or "[]")]
+                ouverture = datetime.fromisoformat(m["startDate"].replace("Z", "+00:00"))
+            except Exception:
+                continue
+            evenement = (m.get("events") or [{}])[0].get("id") or m.get("id")
+            raison = (
+                "pas oui/non" if issues != ["Yes", "No"]
+                else "pas tranché" if sorted(prix) != [0.0, 1.0]
+                else "trop tôt" if ouverture <= OUVERTES_APRES
+                else "trop récent" if ouverture >= FIN_DES_OUVERTURES
+                else "petit volume" if float(m.get("volumeNum") or m.get("volume") or 0) < 20000
+                else "même événement" if evenement in evenements
+                else "sport ou météo" if EXCLUS_RE.search(m.get("question", ""))
+                else "trop de crypto" if CRYPTO_RE.search(m.get("question", "")) and crypto >= MAX_CRYPTO
+                else None
+            )
+            if raison:
+                rejets[raison] = rejets.get(raison, 0) + 1
+                continue
+            evenements.add(evenement)
+            crypto += bool(CRYPTO_RE.search(m.get("question", "")))
+            q = BinaryQuestion(
+                question_text=m["question"],
+                background_info="",
+                resolution_criteria=m.get("description") or "",
+                fine_print="",
+                id_of_question=10**9 + int(m["id"]),
+                id_of_post=10**9 + int(m["id"]),
+                page_url=f"https://polymarket.com/market/{m.get('slug', '')}",
+                open_time=ouverture,
+                close_time=None,
+                resolution_string="yes" if prix[0] == 1.0 else "no",
+            )
+            gardes.append({"type": "binary", "question": q.to_json()})
+        if forme[0] != POLYMARKET and not curseur:
+            break
+        debuts = [str(m.get("startDate", "")) for m in lot]
+        if pages % 200 == 1:
+            print(f"Page {pages} : débuts de {min(debuts)[:10]} à {max(debuts)[:10]}")
+        if debuts and max(debuts) < OUVERTES_APRES.strftime("%Y-%m-%d"):
+            break  # on est remonté avant septembre : fini.
+    print(f"Polymarket : {len(gardes)} marchés gardés, {pages} pages lues, rejets : {rejets}")
+    random.Random(GRAINE).shuffle(gardes)
+    return gardes
+
+
 def charger_les_questions() -> list:
     lignes = json.loads(FICHIER_QUESTIONS.read_text(encoding="utf-8"))
     return [TYPES[l["type"]].from_json(l["question"]) for l in lignes]
@@ -414,6 +560,12 @@ if __name__ == "__main__":
     DOSSIER.mkdir(parents=True, exist_ok=True)
 
     if a.etape == "questions":
+        if a.tournois == "polymarket":
+            lignes = relever_polymarket()
+            FICHIER_QUESTIONS.write_text(json.dumps(lignes, ensure_ascii=False), encoding="utf-8")
+            oui = sum(1 for l in lignes if l["question"].get("resolution_string") == "yes")
+            print(f"{len(lignes)} questions gardées, dont {oui} résolues Oui.")
+            sys.exit(0)
         tournois = [int(t) if t.strip().isdigit() else t.strip() for t in a.tournois.split(",") if t.strip()] or [
             MetaculusClient.CURRENT_AI_COMPETITION_ID,
             MetaculusClient.CURRENT_MINIBENCH_ID,
