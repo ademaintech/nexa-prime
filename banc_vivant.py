@@ -26,6 +26,7 @@ import json
 import logging
 import math
 import random
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -40,6 +41,12 @@ from budget import lire_le_budget
 FICHIER = DOSSIER / "vivant" / "questions.jsonl"
 JOURS_MIN, JOURS_MAX = 2, 8
 VOLUME_MIN = 20000
+# En plus des exclusions du banc : comptes de tweets, gags de saison, matchs
+# sans adversaire nommé (« Will England win? »). Rien de tel au tournoi.
+EXCLUS_EN_PLUS = re.compile(
+    r"tweets?|\bposts?\b.*\d+|Santa|^Will \w+( \w+)? win\?$|Up or Down",
+    re.IGNORECASE,
+)
 
 
 def lire() -> list[dict]:
@@ -75,6 +82,7 @@ def candidat(m: dict, maintenant: datetime, deja: set) -> dict | None:
         or not JOURS_MIN <= jours <= JOURS_MAX
         or float(m.get("volumeNum") or m.get("volume") or 0) < VOLUME_MIN
         or EXCLUS_RE.search(question)
+        or EXCLUS_EN_PLUS.search(question)
         or str(m.get("id")) in deja
     ):
         return None
@@ -159,7 +167,11 @@ async def estimer() -> None:
     from oracle import Oracle
 
     lignes = lire()
-    a_faire = [l for l in lignes if "prevision" not in l]
+    demain = datetime.now(timezone.utc) + timedelta(days=1)
+    a_faire = [
+        l for l in lignes
+        if "prevision" not in l and datetime.fromisoformat(l["fin"]) > demain
+    ]
     print(f"{len(a_faire)} questions à prévoir.")
     if not a_faire:
         return

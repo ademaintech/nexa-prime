@@ -24,6 +24,9 @@ def test_candidats():
     assert banc_vivant.candidat(marche(outcomePrices='["0.99","0.01"]'), MAINTENANT, set()) is None
     assert banc_vivant.candidat(marche(question="Lakers vs Celtics"), MAINTENANT, set()) is None
     assert banc_vivant.candidat(marche(volumeNum=10), MAINTENANT, set()) is None
+    for gag in ("Will England win?", "Will Elon Musk post 340-359 tweets this week?",
+                "Will Santa deliver 8 billion gifts?"):
+        assert banc_vivant.candidat(marche(question=gag), MAINTENANT, set()) is None
     loin = (MAINTENANT + timedelta(days=30)).isoformat()
     assert banc_vivant.candidat(marche(endDate=loin), MAINTENANT, set()) is None
     assert banc_vivant.candidat(marche(), MAINTENANT, {"7"}) is None
