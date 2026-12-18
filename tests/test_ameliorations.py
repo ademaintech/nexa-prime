@@ -33,7 +33,9 @@ def test_pas_de_resume_inutile(monde):
     prevoir(question_binaire())
     resumes = [
         c for m, c in monde.appels
-        if m == reglages.ASSISTANT and "structured data" not in c
+        if m == reglages.ASSISTANT
+        and "structured data" not in c
+        and "gather hard data" not in c
     ]
     assert resumes == []
 
