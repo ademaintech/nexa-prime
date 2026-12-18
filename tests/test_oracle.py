@@ -197,15 +197,36 @@ def prevoir(question, **options):
 # ---------------------------------------------------------------- prévisions
 
 
-def test_trois_modeles_differents_puis_mediane(monde):
+def cotes_moyennes(*probas):
+    """Moyenne géométrique des cotes : la combinaison des prévisions binaires."""
+    import math
+    m = sum(math.log(p / (1 - p)) for p in probas) / len(probas)
+    return 1 / (1 + math.exp(-m))
+
+
+COMBINE = cotes_moyennes(0.2, 0.3, 0.7)  # 38,6 %
+
+
+def test_trois_modeles_differents_deux_fois_puis_cotes_moyennes(monde):
     rapport = prevoir(question_binaire())
     estimations = [
         modele
         for modele, consigne in monde.appels
         if modele in reglages.PREVISIONNISTES
     ]
-    assert sorted(estimations) == sorted(reglages.PREVISIONNISTES)
-    assert rapport.prediction == pytest.approx(0.30)
+    assert sorted(estimations) == sorted(reglages.PREVISIONNISTES * 2)
+    assert rapport.prediction == pytest.approx(COMBINE)
+
+
+def test_bornes_binaires_2_98(monde):
+    for m in monde.probabilites:
+        monde.probabilites[m] = 99
+    assert prevoir(question_binaire()).prediction == pytest.approx(0.98)
+
+
+def test_gpt_raisonne_davantage():
+    llm = oracle.Oracle()._llms["forecaster_2"]
+    assert llm.model == GPT and llm.litellm_kwargs["reasoning_effort"] == "high"
 
 
 def test_deux_recherches_transmises_a_chaque_modele(monde):
@@ -269,8 +290,8 @@ def test_borne_ouverte_peut_etre_depassee(monde):
 def test_un_modele_en_panne_ne_bloque_pas(monde):
     monde.pannes.add(GEMINI)
     rapport = prevoir(question_binaire())
-    assert rapport.prediction == pytest.approx(0.25)
-    assert len(rapport.errors) == 1
+    assert rapport.prediction == pytest.approx(cotes_moyennes(0.2, 0.3))
+    assert len(rapport.errors) == 2
 
 
 def test_deux_modeles_en_panne_pas_de_prevision(monde):
@@ -353,11 +374,11 @@ def test_tournoi_actif_publie_prevision_et_commentaire(monde, monkeypatch, capsy
     (adresse_1, prevision), (adresse_2, commentaire) = monde.envois
     assert adresse_1.endswith("/questions/forecast/")
     assert prevision[0]["question"] == 1001
-    assert prevision[0]["probability_yes"] == pytest.approx(0.30)
+    assert prevision[0]["probability_yes"] == pytest.approx(COMBINE)
     assert "comment" in adresse_2
-    assert commentaire["on_post"] == 1 and "30.0%" in commentaire["text"]
+    assert commentaire["on_post"] == 1 and "38.6" in commentaire["text"]
     # La prévision n'apparaît pas dans les journaux publics.
-    assert "30.0%" not in capsys.readouterr().out
+    assert "38.6%" not in capsys.readouterr().out
 
 
 def test_repetition_publie_dans_la_zone_d_entrainement(monde, monkeypatch):
@@ -594,7 +615,7 @@ def test_journal_une_ligne_par_question_avec_chaque_ia(monde, monkeypatch):
     lignes = journal.lire(journal.chemin_public())
     assert len(lignes) == 2
     binaire = next(r for r in lignes if r["lien"].endswith("/1"))
-    assert binaire["prevision"] == "30.0 %"
+    assert binaire["prevision"] == "38.6 %"
     assert binaire["Claude : réponse"] == "20.0 %"
     assert binaire["GPT : réponse"] == "30.0 %"
     assert binaire["Gemini : réponse"] == "70.0 %"
@@ -631,7 +652,7 @@ def test_journal_tournoi_cache_tant_que_la_question_est_ouverte(monde, monkeypat
     assert main.lancer("tournoi") == 0
     assert journal.lire(journal.chemin_public()) == []
     (attente,) = journal.lire(journal.chemin_attente())
-    assert attente["prevision"] == "30.0 %"
+    assert attente["prevision"] == "38.6 %"
     # Une fois la question fermée, la ligne devient publique au réveil suivant.
     attente["fermeture"] = "2020-01-01T00:00:00+00:00"
     journal.ecrire(journal.chemin_attente(), [attente])
@@ -643,7 +664,7 @@ def test_journal_tournoi_cache_tant_que_la_question_est_ouverte(monde, monkeypat
     main.lancer("tournoi")
     assert journal.lire(journal.chemin_attente()) == []
     (public,) = journal.lire(journal.chemin_public())
-    assert public["prevision"] == "30.0 %" and public["resultat"] == "no"
+    assert public["prevision"] == "38.6 %" and public["resultat"] == "no"
 
 
 def test_journal_en_panne_ne_bloque_pas_le_reveil(monde, monkeypatch, capsys):
