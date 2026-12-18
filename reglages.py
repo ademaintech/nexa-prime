@@ -20,7 +20,7 @@ PREVISIONNISTES = [
 
 # Réglages propres à un prévisionniste. GPT réfléchit peu par défaut (75 jetons
 # de réflexion par estimation au banc du 18/12/2026, 339 en « high ») ; les
-# bilans de Metaculus donnent « high » gagnant 8 fois sur 8. Coût : +0,003 $.
+# bilans publiés favorisent les modèles qui réfléchissent. Coût : +0,003 $.
 # Claude (réflexion adaptative) et Gemini (déjà ~2 000 jetons) ne changent pas.
 REGLAGES_PREVISIONNISTES = {
     "openai/gpt-6.2-sol": {"reasoning_effort": "high"},
@@ -28,7 +28,20 @@ REGLAGES_PREVISIONNISTES = {
 
 # Estimations par prévisionniste. Une seule estimation est très variable ; les
 # bots gagnants en combinent bien plus (~28 appels par question en moyenne).
-ESTIMATIONS_PAR_MODELE = 2
+# Les estimations en plus vont à GPT (payé par OpenAI, budget peu entamé) et à
+# Claude ; Gemini, le plus cher et pas meilleur au banc, n'en fait qu'une.
+ESTIMATIONS_PAR_MODELE = {
+    PREVISIONNISTES[0]: 2,
+    PREVISIONNISTES[1]: 3,
+    PREVISIONNISTES[2]: 1,
+}
+# Ordre des estimations : chaque modèle à tour de rôle tant qu'il lui en reste.
+ORDRE_DES_ESTIMATIONS = [
+    i
+    for tour in range(max(ESTIMATIONS_PAR_MODELE.values()))
+    for i, m in enumerate(PREVISIONNISTES)
+    if tour < ESTIMATIONS_PAR_MODELE[m]
+]
 
 # Bornes de la prévision binaire finale. 99 % au lieu de 98 % rapporte +1 pt si
 # c'est juste et coûte -69 pts si c'est faux (score logarithmique).

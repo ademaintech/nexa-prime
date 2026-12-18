@@ -94,9 +94,7 @@ class Oracle(FallTemplateBot2026):
         )
         super().__init__(
             research_reports_per_question=1,
-            predictions_per_research_report=(
-                reglages.ESTIMATIONS_PAR_MODELE * len(reglages.PREVISIONNISTES)
-            ),
+            predictions_per_research_report=len(reglages.ORDRE_DES_ESTIMATIONS),
             publish_reports_to_metaculus=publier,
             extra_metadata_in_explanation=True,
             required_successful_predictions=0.5,
@@ -219,7 +217,8 @@ class Oracle(FallTemplateBot2026):
         carnet = await self._get_notepad(question)
         rang = carnet.note_entries.get("rang", 0)
         carnet.note_entries["rang"] = rang + 1
-        indice = rang % len(reglages.PREVISIONNISTES)
+        ordre = reglages.ORDRE_DES_ESTIMATIONS
+        indice = ordre[rang % len(ordre)]
         nom = f"forecaster_{indice + 1}"
         jeton = _previsionniste.set(nom)
         try:

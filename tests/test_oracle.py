@@ -204,17 +204,17 @@ def cotes_moyennes(*probas):
     return 1 / (1 + math.exp(-m))
 
 
-COMBINE = cotes_moyennes(0.2, 0.3, 0.7)  # 38,6 %
+COMBINE = cotes_moyennes(0.2, 0.2, 0.3, 0.3, 0.3, 0.7)  # 32,2 %
 
 
-def test_trois_modeles_differents_deux_fois_puis_cotes_moyennes(monde):
+def test_six_estimations_gpt_trois_claude_deux_gemini_une(monde):
     rapport = prevoir(question_binaire())
     estimations = [
         modele
         for modele, consigne in monde.appels
         if modele in reglages.PREVISIONNISTES
     ]
-    assert sorted(estimations) == sorted(reglages.PREVISIONNISTES * 2)
+    assert sorted(estimations) == sorted([CLAUDE] * 2 + [GPT] * 3 + [GEMINI])
     assert rapport.prediction == pytest.approx(COMBINE)
 
 
@@ -271,7 +271,7 @@ def test_gpt_en_direct_gemini_par_openrouter():
 
 def test_tous_les_types_de_questions(monde):
     choix = prevoir(question_choix()).prediction.to_dict()
-    assert choix["Blue"] == pytest.approx(0.40, abs=0.01)
+    assert choix["Blue"] == pytest.approx(1 / 3, abs=0.01)
     nombre = prevoir(question_nombre()).prediction.get_cdf()
     assert len(nombre) == 201
     assert len(prevoir(question_date()).prediction.get_cdf()) == 201
@@ -290,8 +290,8 @@ def test_borne_ouverte_peut_etre_depassee(monde):
 def test_un_modele_en_panne_ne_bloque_pas(monde):
     monde.pannes.add(GEMINI)
     rapport = prevoir(question_binaire())
-    assert rapport.prediction == pytest.approx(cotes_moyennes(0.2, 0.3))
-    assert len(rapport.errors) == 2
+    assert rapport.prediction == pytest.approx(cotes_moyennes(0.2, 0.2, 0.3, 0.3, 0.3))
+    assert len(rapport.errors) == 1
 
 
 def test_deux_modeles_en_panne_pas_de_prevision(monde):
@@ -311,7 +311,7 @@ def test_recherche_en_panne_pas_de_prevision_a_l_aveugle(monde):
 def test_options_inventees_ecartees(monde):
     monde.mauvaises_options.add(GEMINI)
     rapport = prevoir(question_choix())
-    assert rapport.prediction.to_dict()["Blue"] == pytest.approx(0.25, abs=0.01)
+    assert rapport.prediction.to_dict()["Blue"] == pytest.approx(0.26, abs=0.01)
 
 
 def test_le_cout_est_estime(monde):
@@ -376,7 +376,7 @@ def test_tournoi_actif_publie_prevision_et_commentaire(monde, monkeypatch, capsy
     assert prevision[0]["question"] == 1001
     assert prevision[0]["probability_yes"] == pytest.approx(COMBINE)
     assert "comment" in adresse_2
-    assert commentaire["on_post"] == 1 and "38.6" in commentaire["text"]
+    assert commentaire["on_post"] == 1 and "32.2" in commentaire["text"]
     # La prévision n'apparaît pas dans les journaux publics.
     assert "38.6%" not in capsys.readouterr().out
 
@@ -615,7 +615,7 @@ def test_journal_une_ligne_par_question_avec_chaque_ia(monde, monkeypatch):
     lignes = journal.lire(journal.chemin_public())
     assert len(lignes) == 2
     binaire = next(r for r in lignes if r["lien"].endswith("/1"))
-    assert binaire["prevision"] == "38.6 %"
+    assert binaire["prevision"] == "32.2 %"
     assert binaire["Claude : réponse"] == "20.0 %"
     assert binaire["GPT : réponse"] == "30.0 %"
     assert binaire["Gemini : réponse"] == "70.0 %"
@@ -652,7 +652,7 @@ def test_journal_tournoi_cache_tant_que_la_question_est_ouverte(monde, monkeypat
     assert main.lancer("tournoi") == 0
     assert journal.lire(journal.chemin_public()) == []
     (attente,) = journal.lire(journal.chemin_attente())
-    assert attente["prevision"] == "38.6 %"
+    assert attente["prevision"] == "32.2 %"
     # Une fois la question fermée, la ligne devient publique au réveil suivant.
     attente["fermeture"] = "2020-01-01T00:00:00+00:00"
     journal.ecrire(journal.chemin_attente(), [attente])
@@ -664,7 +664,7 @@ def test_journal_tournoi_cache_tant_que_la_question_est_ouverte(monde, monkeypat
     main.lancer("tournoi")
     assert journal.lire(journal.chemin_attente()) == []
     (public,) = journal.lire(journal.chemin_public())
-    assert public["prevision"] == "38.6 %" and public["resultat"] == "no"
+    assert public["prevision"] == "32.2 %" and public["resultat"] == "no"
 
 
 def test_journal_en_panne_ne_bloque_pas_le_reveil(monde, monkeypatch, capsys):
