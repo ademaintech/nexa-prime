@@ -30,6 +30,8 @@ from datetime import datetime, timezone
 import httpx
 from forecasting_tools import MetaculusQuestion
 
+import reglages
+
 logger = logging.getLogger(__name__)
 
 DELAI = 15  # secondes par requête
@@ -185,6 +187,11 @@ def _liste(valeur):
     return valeur if isinstance(valeur, list) else []
 
 
+def _pct(p: float) -> str:
+    # 0,4 % n'est pas 0 % : une décimale près des extrêmes.
+    return f"{p:.1%}" if p < 0.05 or p > 0.95 else f"{p:.0%}"
+
+
 def resume_polymarket(donnees: dict) -> str:
     marches = []
     for evenement in donnees.get("events") or []:
@@ -195,7 +202,7 @@ def resume_polymarket(donnees: dict) -> str:
             if not issues or len(issues) != len(prix):
                 continue
             volume = float(marche.get("volumeNum") or marche.get("volume") or 0)
-            cotes = ", ".join(f"{i} {float(p):.0%}" for i, p in zip(issues, prix))
+            cotes = ", ".join(f"{i} {_pct(float(p))}" for i, p in zip(issues, prix))
             fin = (marche.get("endDate") or "")[:10]
             marches.append(
                 (volume, f"- \"{marche.get('question', '')}\": {cotes} "
@@ -239,6 +246,8 @@ async def rassembler(
         logger.warning(f"Données : plan en échec : {type(erreur).__name__}")
         return ""
     symboles, series, recherche = lire_le_plan(reponse)
+    if not reglages.COTES_DES_MARCHES:
+        recherche = ""
     if not (symboles or series or recherche):
         return ""
     jours = _jours_restants(question, datetime.now(timezone.utc))

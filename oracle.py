@@ -152,6 +152,14 @@ class Oracle(FallTemplateBot2026):
                 (Polymarket, Kalshi) has a market on the same or a closely
                 matching event, give its current price, the exact market
                 wording and the date. Give numbers, dates and sources.
+                """
+            if reglages.COTES_DES_MARCHES
+            else """
+                Find how often comparable events happened in the past, the
+                historical data or trend for the quantity involved, scheduled
+                dates that matter before the deadline, and what domain experts
+                expect. Do not report prediction market prices or betting odds.
+                Give numbers, dates and sources.
                 """,
         }
         async with self._concurrency_limiter:

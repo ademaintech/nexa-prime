@@ -1,0 +1,68 @@
+name: Banc en direct
+
+# Questions courtes encore ouvertes (Polymarket, 2 à 8 jours) : le bot les prévoit,
+# puis on le note quand elles sont tranchées. Rien n'est publié. Chaque jour,
+# à chaque changement de banc_vivant.py sur une branche de travail, ou à la main.
+# Les résultats sont gardés dans la branche « banc ».
+on:
+  push:
+    branches: ["claude/**"]
+    paths: ["banc_vivant.py", ".github/workflows/vivant.yaml"]
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Même groupe que le tournoi : jamais en même temps qu'un réveil qui compte.
+concurrency:
+  group: oracle
+  cancel-in-progress: false
+
+jobs:
+  banc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.13.1"
+      - name: Installer
+        run: uv sync --python 3.11
+      - name: Lire le compteur des dépenses et les résultats déjà obtenus
+        run: |
+          git fetch --depth 1 origin compteur:refs/remotes/origin/compteur
+          git worktree add -B compteur compteur origin/compteur
+          if git ls-remote --exit-code --heads origin banc > /dev/null; then
+            git fetch --depth 1 origin banc:refs/remotes/origin/banc
+            git worktree add -B banc banc-donnees origin/banc
+          else
+            git worktree add --orphan -b banc banc-donnees
+          fi
+      - name: Vérifier (sans dépense)
+        run: uv run pytest -q -W ignore
+      - name: Trancher, relever, prévoir
+        run: |
+          uv run python banc_vivant.py trancher
+          uv run python banc_vivant.py relever --nombre 10
+          uv run python banc_vivant.py estimer --plafond 1.0
+          uv run python banc_vivant.py bilan
+        env:
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      - name: Garder les résultats et le compteur
+        if: always()
+        run: |
+          for d in banc-donnees compteur; do
+            ( cd "$d"
+              git add -A .
+              git diff --cached --quiet && exit 0
+              git -c user.name="Nexa Prime" \
+                  -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                  commit -q -m "Banc en direct"
+              git push origin HEAD )
+          done
