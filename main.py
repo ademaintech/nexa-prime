@@ -216,10 +216,17 @@ def lancer(mode: str, max_questions: int | None = None) -> int:
         print(texte)
         resumer(texte)
         return 1
-    if budget.questions_possibles < 1:
+    if budget.mode == "arret":
         signaler_le_plafond(budget)
         # En tournoi, c'est tournoi.yaml qui prévient, une seule fois.
         return 0 if en_tournoi else 1
+    possibles = budget.questions_possibles
+    for alerte in budget.alertes():
+        print(alerte)
+        resumer(alerte)
+    if budget.mode == "economique":
+        reglages.ORDRE_DES_ESTIMATIONS = [budget.previsionniste_eco()] * reglages.ESTIMATIONS_ECO
+        possibles = budget.questions_possibles_eco
 
     bot = Oracle(publier=mode != "essai")
     trouvees, problemes = charger_les_questions(
@@ -231,7 +238,7 @@ def lancer(mode: str, max_questions: int | None = None) -> int:
         trouvees,
         sauter_deja_faites=en_tournoi,
         maximum=min(
-            budget.questions_possibles,
+            possibles,
             (
                 reglages.MAX_QUESTIONS_TOURNOI
                 if en_tournoi

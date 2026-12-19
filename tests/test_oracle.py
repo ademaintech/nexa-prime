@@ -395,7 +395,7 @@ def test_repetition_publie_dans_la_zone_d_entrainement(monde, monkeypatch):
     [
         {"usage": 40.0, "limit_remaining": None},
         {"usage": 55.0, "limit_remaining": None},
-        {"usage": 39.5, "limit_remaining": None},  # moins que la réserve
+        {"usage": 39.9, "limit_remaining": None},  # moins que la réserve éco
         {"usage": 0, "limit_remaining": 0},  # limite de la clé épuisée
     ],
 )
@@ -403,6 +403,7 @@ def test_repetition_publie_dans_la_zone_d_entrainement(monde, monkeypatch):
 def test_plafond_atteint_rien_n_est_depense(
     monde, monkeypatch, tmp_path, compteur, mode, code
 ):
+    monkeypatch.setattr(reglages, "ORDRE_DES_ESTIMATIONS", reglages.ORDRE_DES_ESTIMATIONS)
     monkeypatch.setenv("ORACLE_ACTIF", "oui")
     sortie = tmp_path / "sortie"
     monkeypatch.setenv("GITHUB_OUTPUT", str(sortie))
@@ -735,3 +736,18 @@ def test_resultats_relus_au_hasard_sans_blocage(monde, monkeypatch):
     for _ in range(10):
         journal.completer_les_resultats(Client())
     assert len(vus) == 12
+
+
+def test_openrouter_presque_a_sec_mode_economique(monde, monkeypatch, capsys):
+    """Moins d'1 $ chez OpenRouter : le bot continue avec GPT seul (OpenAI)."""
+    monkeypatch.setattr(reglages, "ORDRE_DES_ESTIMATIONS", reglages.ORDRE_DES_ESTIMATIONS)
+    monkeypatch.setenv("ORACLE_ACTIF", "oui")
+    monkeypatch.setenv("ORACLE_TOURNOIS", "1")
+    monde.compteur = {"usage": 39.5, "limit_remaining": None}
+    servir(monkeypatch, {1: [question_binaire()]})
+    assert main.lancer("tournoi") == 0
+    sortie = capsys.readouterr().out
+    assert "Mode économique" in sortie and "presque épuisé" in sortie
+    previsions = [m for m, _ in monde.appels if m in reglages.PREVISIONNISTES]
+    assert previsions == [GPT] * 3
+    assert len([a for a, _ in monde.envois if a.endswith("/questions/forecast/")]) == 1
