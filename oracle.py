@@ -28,6 +28,7 @@ from forecasting_tools import (
     GeneralLlm,
     MetaculusClient,
     MetaculusQuestion,
+    NumericQuestion,
     clean_indents,
 )
 
@@ -123,6 +124,25 @@ class ClientSuivi(MetaculusClient):
         if fiche:
             fiche.commentaire = "ok"
         return resultat
+
+
+def moyenne_des_courbes(predictions, question):
+    """Moyenne point par point des fonctions de répartition (même grille)."""
+    from forecasting_tools.data_models.numeric_report import (
+        NumericDistribution,
+        Percentile,
+    )
+
+    courbes = [p.get_cdf() for p in predictions]
+    axe = [pt.value for pt in courbes[0]]
+    for courbe in courbes:
+        if [pt.value for pt in courbe] != axe:
+            raise ValueError("Courbes sur des grilles différentes")
+    moyenne = [
+        Percentile(value=x, percentile=sum(c[i].percentile for c in courbes) / len(courbes))
+        for i, x in enumerate(axe)
+    ]
+    return NumericDistribution.from_question(moyenne, question)
 
 
 def declarer_les_prix() -> None:
@@ -328,16 +348,28 @@ class Oracle(FallTemplateBot2026):
     async def _aggregate_predictions(self, predictions, question):
         """
         Binaire : moyenne géométrique des cotes (moyenne des log-odds), puis
-        bornes 2-98 %. Sur ~850 questions Metaculus, c'est la combinaison qui
-        donne le meilleur score logarithmique (0,371 contre 0,381 pour la
-        médiane). Les autres types gardent la combinaison du modèle officiel.
+        bornes 2-98 %. Mesuré sur 847 questions Metaculus de prévisionnistes
+        humains (perte log 0,370 contre 0,380 pour la médiane) ; le gain sur six
+        sorties de modèles reste à mesurer.
+        Nombres et dates : moyenne des courbes point par point (un mélange) au
+        lieu de la médiane. Rejoué par NoStream sur 68 questions : +3,3 points
+        bruts par question, et le pire dixième passe de −88,8 à −61,0. La
+        moyenne garde de la probabilité dans les queues quand un modèle s'écarte.
+        Choix multiples : combinaison du modèle officiel.
         """
         if isinstance(question, BinaryQuestion) and predictions:
             bas, haut = reglages.BORNES_BINAIRES
             logits = [math.log(p / (1 - p)) for p in (min(max(float(x), 1e-3), 1 - 1e-3) for x in predictions)]
             p = 1 / (1 + math.exp(-sum(logits) / len(logits)))
             return min(max(p, bas), haut)
+        if (
+            isinstance(question, (NumericQuestion, DateQuestion))
+            and predictions
+            and reglages.AGREGATION_NUMERIQUE == "moyenne"
+        ):
+            return moyenne_des_courbes(predictions, question)
         return await super()._aggregate_predictions(predictions, question)
+
 
     ######################## Bornes ouvertes ########################
 

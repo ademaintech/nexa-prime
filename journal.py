@@ -53,7 +53,7 @@ COLONNES = (
     # Pour rejouer le score après coup : chaque estimation complète, la
     # prévision finale complète, la compétition, la version du code, et si le
     # dépôt et le commentaire ont bien été acceptés par Metaculus.
-    + ["tournoi", "version", "estimations", "courbe", "depot", "commentaire"]
+    + ["tournoi", "version", "estimations", "courbe", "depot", "commentaire", "question"]
     # Privé (attente.csv seulement) : de quoi reposter un commentaire refusé.
     + ["post", "a_reposter"]
 )
@@ -98,6 +98,23 @@ def en_donnees(valeur: object) -> object:
     if percentiles:
         return [[round(p.percentile, 4), p.value] for p in percentiles]
     return str(valeur)
+
+
+GARDES = (
+    "question_type", "id_of_question", "id_of_post", "page_url", "question_text",
+    "options", "lower_bound", "upper_bound", "open_lower_bound", "open_upper_bound",
+    "zero_point", "cdf_size", "nominal_lower_bound", "nominal_upper_bound",
+    "close_time", "scheduled_resolution_time", "tournament_slugs", "question_weight",
+)
+
+
+def question_en_donnees(question) -> str:
+    """Ce qu'il faut pour rebâtir la question et rejouer le score (bornes…)."""
+    try:
+        d = question.to_json()
+    except Exception:  # noqa: BLE001
+        return ""
+    return json.dumps({k: v for k, v in d.items() if k in GARDES}, ensure_ascii=False, default=str)
 
 
 def courbe_finale(prediction: object) -> object:
@@ -211,6 +228,7 @@ def ligne(mode: str, question, rapport) -> dict[str, str]:
         "courbe": json.dumps(courbe) if courbe is not None else "",
         "depot": fiche.depot,
         "commentaire": fiche.commentaire,
+        "question": question_en_donnees(question),
         "post": fiche.post,
         "a_reposter": fiche.a_reposter,
     }
