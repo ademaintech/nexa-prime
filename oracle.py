@@ -375,11 +375,13 @@ class Oracle(FallTemplateBot2026):
             raise ValueError(f"Options inattendues : {noms}")
         # Plancher par option : un 0 % sur l'option qui arrive coûte très cher
         # au score logarithmique. 1 % chacune (moins s'il y a beaucoup d'options).
+        # Mélange avec l'uniforme : chaque option garde au moins le plancher
+        # APRÈS normalisation, et le total reste 100 %.
         plancher = min(0.01, 0.2 / len(options))
-        brutes = [max(o.probability, plancher) for o in options]
-        total = sum(brutes)
-        for option, brute in zip(options, brutes):
-            option.probability = brute / total
+        total = sum(max(o.probability, 0.0) for o in options) or 1.0
+        reste = 1 - plancher * len(options)
+        for option in options:
+            option.probability = plancher + reste * max(option.probability, 0.0) / total
         return prevision
 
     ################ Questions déjà tranchées ################

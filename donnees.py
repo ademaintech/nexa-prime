@@ -25,7 +25,8 @@ import logging
 import math
 import re
 import statistics
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 from forecasting_tools import MetaculusQuestion
@@ -41,8 +42,10 @@ MAX_SERIES = 3
 MAX_MARCHES = 6
 
 CONSIGNE_PLAN = """You help a forecaster gather hard data. Read the question and answer with JSON only:
-{{"symbols": [...], "fred_series": [...], "market_search": "..."}}
+{{"symbols": [...], "pairs": [...], "fred_series": [...], "start_date": "", "target_date": "", "market_search": "..."}}
 - "symbols": Yahoo Finance tickers whose price history matters (stocks like "NVDA", indices like "^GSPC", "^IXIC", "^VIX", crypto like "BTC-USD", currencies like "EURUSD=X" or "TRY=X", futures like "CL=F", "GC=F"). At most 3. Empty if prices do not matter.
+- "pairs": when the question compares two assets (e.g. the return of NVDA minus the return of MSFT), the pair as ["NVDA", "MSFT"] in the order of the question. At most 2 pairs. Empty otherwise.
+- "start_date", "target_date": the dates (YYYY-MM-DD) the measured quantity starts from and ends at, read from the question (e.g. "close on 2027-01-04"). Empty if not stated.
 - "fred_series": FRED series ids for official economic data the question depends on (e.g. "UNRATE", "CPIAUCSL", "PAYEMS", "FEDFUNDS", "DGS10", "UMCSENT"). Only ids you are sure exist. At most 3. Empty if none.
 - "market_search": 2 to 6 keywords to look for the same event on Polymarket. Empty if a prediction market on it is unlikely.
 
@@ -62,8 +65,26 @@ def _premier_json(texte: str) -> dict:
     return plan if isinstance(plan, dict) else {}
 
 
-def lire_le_plan(texte: str) -> tuple[list[str], list[str], str]:
+@dataclass
+class Plan:
+    symboles: list[str]
+    paires: list[tuple[str, str]]
+    series: list[str]
+    recherche: str
+    debut: date | None = None
+    fin: date | None = None
+
+
+def _date_ou_rien(valeur) -> date | None:
+    try:
+        return date.fromisoformat(str(valeur)[:10])
+    except ValueError:
+        return None
+
+
+def lire_le_plan(texte: str) -> Plan:
     plan = _premier_json(texte)
+    motif = r"[\^A-Za-z0-9.=\-]{1,20}"
 
     def liste(cle, maximum):
         valeurs = plan.get(cle) or []
@@ -72,107 +93,286 @@ def lire_le_plan(texte: str) -> tuple[list[str], list[str], str]:
         propres = [
             v.strip()
             for v in valeurs
-            if isinstance(v, str) and re.fullmatch(r"[\^A-Za-z0-9.=\-]{1,20}", v.strip())
+            if isinstance(v, str) and re.fullmatch(motif, v.strip())
         ]
         return propres[:maximum]
 
     recherche = plan.get("market_search") or ""
     recherche = recherche.strip()[:80] if isinstance(recherche, str) else ""
-    return liste("symbols", MAX_SYMBOLES), liste("fred_series", MAX_SERIES), recherche
+    paires = []
+    for p in plan.get("pairs") or [] if isinstance(plan.get("pairs"), list) else []:
+        if (
+            isinstance(p, list) and len(p) == 2
+            and all(isinstance(x, str) and re.fullmatch(motif, x.strip()) for x in p)
+        ):
+            paires.append((p[0].strip(), p[1].strip()))
+    return Plan(
+        symboles=liste("symbols", MAX_SYMBOLES),
+        paires=paires[:2],
+        series=liste("fred_series", MAX_SERIES),
+        recherche=recherche,
+        debut=_date_ou_rien(plan.get("start_date") or ""),
+        fin=_date_ou_rien(plan.get("target_date") or ""),
+    )
+
+
+def _date_de_fin(question: MetaculusQuestion) -> date | None:
+    fin = question.scheduled_resolution_time or question.close_time
+    return fin.date() if fin else None
+
+
+############################## Calendrier ##############################
+
+# Jours fériés de la Bourse de New York (NYSE et Nasdaq), source : calendrier
+# officiel des marchés. Fin décembre 2026, dix jours ouvrés ne font que huit
+# séances : 252/365 serait faux juste quand ça compte.
+FERIES_NYSE = {
+    date(2026, 1, 1), date(2026, 1, 19), date(2026, 2, 16), date(2026, 4, 3),
+    date(2026, 5, 25), date(2026, 6, 19), date(2026, 7, 3), date(2026, 9, 7),
+    date(2026, 11, 26), date(2026, 12, 25),
+    date(2027, 1, 1), date(2027, 1, 18), date(2027, 2, 15), date(2027, 3, 26),
+    date(2027, 5, 31), date(2027, 6, 18), date(2027, 7, 5), date(2027, 9, 6),
+    date(2027, 11, 25), date(2027, 12, 24),
+}
+
+
+def seances_entre(apres: date, jusqu_a: date, crypto: bool = False) -> int:
+    """Nombre de séances après « apres », jusqu'à « jusqu_a » inclus."""
+    n, jour = 0, apres + timedelta(days=1)
+    while jour <= jusqu_a:
+        if crypto or (jour.weekday() < 5 and jour not in FERIES_NYSE):
+            n += 1
+        jour += timedelta(days=1)
+    return n
+
+
+def quantiles(valeurs: list[float], ps=(5, 10, 25, 50, 75, 90, 95)) -> dict[int, float]:
+    tri = sorted(valeurs)
+    sortie = {}
+    for p in ps:
+        x = (len(tri) - 1) * p / 100
+        bas = math.floor(x)
+        haut = min(bas + 1, len(tri) - 1)
+        sortie[p] = tri[bas] + (tri[haut] - tri[bas]) * (x - bas)
+    return sortie
+
+
+def _texte_quantiles(q: dict[int, float], unite: str = "") -> str:
+    return ", ".join(f"p{p} {v:,.4g}{unite}" for p, v in q.items())
 
 
 ############################## Bourse ##############################
 
 
-def _jours_restants(question: MetaculusQuestion, maintenant: datetime) -> float | None:
-    fin = question.scheduled_resolution_time or question.close_time
-    if fin is None:
-        return None
-    if fin.tzinfo is None:
-        fin = fin.replace(tzinfo=timezone.utc)
-    return max((fin - maintenant).total_seconds() / 86400, 0.0)
+@dataclass
+class Serie:
+    symbole: str
+    dates: list[date]
+    cloture: list[float]
+    haut: list[float]
+    bas: list[float]
+
+    @property
+    def crypto(self) -> bool:
+        return self.symbole.endswith("-USD")
+
+    def cloture_au(self, jour: date) -> float | None:
+        """Dernière clôture à cette date ou avant."""
+        avant = [c for d, c in zip(self.dates, self.cloture) if d <= jour]
+        return avant[-1] if avant else None
 
 
-def resume_des_cours(
-    symbole: str, dates: list[datetime], cours: list[float], jours: float | None
-) -> str:
-    """Dernier cours, extrêmes, volatilité et fourchette à la date de résolution."""
-    points = [(d, c) for d, c in zip(dates, cours) if c is not None and c > 0]
-    if len(points) < 30:
-        return ""
-    dates, cours = zip(*points)
-    rendements = [math.log(b / a) for a, b in zip(cours, cours[1:])]
-    vol_60 = statistics.pstdev(rendements[-60:])
-    vol_an = statistics.pstdev(rendements)
-    crypto = symbole.endswith("-USD")
-    seances_par_jour = 1.0 if crypto else 252 / 365
-    dernier = cours[-1]
+def serie_yahoo(symbole: str, resultat: dict) -> Serie | None:
+    cotes = resultat["indicators"]["quote"][0]
     lignes = [
-        f"### {symbole}",
-        f"Last close {dernier:,.4g} on {dates[-1]:%Y-%m-%d}. "
-        f"12-month range {min(cours):,.4g} to {max(cours):,.4g}. "
-        f"Close 1 month earlier {cours[max(-22, -len(cours))]:,.4g}.",
-        f"Daily volatility: {vol_60:.2%} (last 60 sessions), {vol_an:.2%} (12 months).",
+        (datetime.fromtimestamp(t, timezone.utc).date(), c, h, b)
+        for t, c, h, b in zip(
+            resultat["timestamp"], cotes["close"], cotes.get("high") or cotes["close"],
+            cotes.get("low") or cotes["close"],
+        )
+        if c and c > 0
     ]
-    if jours:
-        # Marche aléatoire sur le logarithme du cours, sans tendance. On prend la
-        # plus forte des deux volatilités et on élargit de 20 % : les queues
-        # réelles sont plus épaisses qu'une loi normale.
-        sigma = max(vol_60, vol_an) * 1.2 * math.sqrt(max(jours * seances_par_jour, 1))
-        z = {5: -1.645, 10: -1.2816, 25: -0.6745, 50: 0.0, 75: 0.6745, 90: 1.2816, 95: 1.645}
-        fourchette = ", ".join(
-            f"p{p} {dernier * math.exp(sigma * v):,.4g}" for p, v in z.items()
-        )
-        lignes.append(
-            f"Statistical range at resolution, in {jours:.0f} days (random walk, no "
-            f"drift, volatility widened 20%): {fourchette}. A starting point to adjust "
-            "with news, scheduled events (earnings, central banks) and fat tails."
-        )
+    if len(lignes) < 60:
+        return None
+    d, c, h, b = zip(*lignes)
+    return Serie(symbole, list(d), list(c), [x or y for x, y in zip(h, c)], [x or y for x, y in zip(b, c)])
+
+
+def _regime(rendements: list[float]) -> float:
+    """Volatilité récente / volatilité sur toute la période, bornée : la
+    dispersion historique est remise à l'échelle du régime actuel."""
+    tout = statistics.pstdev(rendements)
+    if tout == 0:
+        return 1.0
+    return min(max(statistics.pstdev(rendements[-60:]) / tout, 0.7), 2.0)
+
+
+def fenetres(logs: list[float], h: int) -> list[float]:
+    """Variations sur h séances, sur chaque fenêtre historique, sans tendance."""
+    variations = [logs[i + h] - logs[i] for i in range(len(logs) - h)]
+    if not variations:
+        return []
+    moyenne = statistics.fmean(variations)
+    return [v - moyenne for v in variations]
+
+
+def resume_des_cours(serie: Serie, fin: date | None, debut: date | None = None) -> str:
+    c = serie.cloture
+    rendements = [math.log(b / a) for a, b in zip(c, c[1:])]
+    dernier, jour = c[-1], serie.dates[-1]
+    lignes = [
+        f"### {serie.symbole}",
+        f"Last close {dernier:,.4g} on {jour:%Y-%m-%d}. 12-month range "
+        f"{min(c[-252:]):,.4g} to {max(c[-252:]):,.4g}. Close 1 month earlier "
+        f"{c[-22]:,.4g}. Daily volatility {statistics.pstdev(rendements[-60:]):.2%} "
+        f"(last 60 sessions), {statistics.pstdev(rendements[-252:]):.2%} (12 months).",
+    ]
+    if fin is None or fin <= jour:
+        return "\n".join(lignes)
+    h = seances_entre(jour, fin, serie.crypto)
+    if h < 1:
+        return "\n".join(lignes)
+    k = _regime(rendements)
+    logs = [math.log(x) for x in c]
+    finales = [dernier * math.exp(k * v) for v in fenetres(logs, h)]
+    # Plus haut et plus bas des séances à venir, fenêtre par fenêtre.
+    hauts, bas = [], []
+    for i in range(len(c) - h):
+        hauts.append(dernier * math.exp(k * math.log(max(serie.haut[i + 1 : i + h + 1]) / c[i])))
+        bas.append(dernier * math.exp(k * math.log(min(serie.bas[i + 1 : i + h + 1]) / c[i])))
+    deja = ""
+    if debut and debut <= jour:
+        # Fenêtre déjà commencée : le plus haut et le plus bas déjà atteints comptent.
+        h_deja = [x for d, x in zip(serie.dates, serie.haut) if d > debut]
+        b_deja = [x for d, x in zip(serie.dates, serie.bas) if d > debut]
+        if h_deja:
+            hauts = [max(x, max(h_deja)) for x in hauts]
+            bas = [min(x, min(b_deja)) for x in bas]
+            deja = f" Since {debut:%Y-%m-%d}: high {max(h_deja):,.4g}, low {min(b_deja):,.4g}."
+    lignes.append(
+        f"Direct calculation for {fin:%Y-%m-%d}: {h} trading sessions left (exchange "
+        f"holidays counted), from every historical {h}-session window over 2 years, "
+        f"rescaled to recent volatility (x{k:.2f}), no drift.{deja}\n"
+        f"- Close on {fin:%Y-%m-%d}: {_texte_quantiles(quantiles(finales))}\n"
+        f"- Highest intraday high until then: {_texte_quantiles(quantiles(hauts))}\n"
+        f"- Lowest intraday low until then: {_texte_quantiles(quantiles(bas))}"
+    )
     return "\n".join(lignes)
 
 
-async def cours(client: httpx.AsyncClient, symbole: str, jours: float | None) -> str:
+def resume_paire(a: Serie, b: Serie, fin: date | None, debut: date | None) -> str:
+    """Écart de rendement A − B en points de pourcentage, fenêtres appariées."""
+    communes = sorted(set(a.dates) & set(b.dates))
+    if len(communes) < 60 or fin is None:
+        return ""
+    ca = dict(zip(a.dates, a.cloture))
+    cb = dict(zip(b.dates, b.cloture))
+    la = [math.log(ca[d]) for d in communes]
+    lb = [math.log(cb[d]) for d in communes]
+    jour = communes[-1]
+    if fin <= jour:
+        return ""
+    h = seances_entre(jour, fin)
+    if h < 1:
+        return ""
+    depart = debut if debut and debut <= jour else jour
+    a0, b0 = a.cloture_au(depart), b.cloture_au(depart)
+    if not a0 or not b0:
+        return ""
+    deja_a, deja_b = ca[jour] / a0, cb[jour] / b0
+    ecarts_jour = [(la[i + 1] - la[i]) - (lb[i + 1] - lb[i]) for i in range(len(la) - 1)]
+    k = _regime(ecarts_jour)
+    va, vb = fenetres(la, h), fenetres(lb, h)
+    valeurs = [
+        100 * (deja_a * math.exp(k * x) - deja_b * math.exp(k * y)) for x, y in zip(va, vb)
+    ]
+    sur = f"since the {depart:%Y-%m-%d} close" if depart != jour else f"from the {jour:%Y-%m-%d} close"
+    texte_deja = (
+        f" Already realised {sur}: {a.symbole} {100 * (deja_a - 1):+.2f}%, "
+        f"{b.symbole} {100 * (deja_b - 1):+.2f}%." if depart != jour else ""
+    )
+    return (
+        f"### Return of {a.symbole} minus return of {b.symbole}, {sur} to "
+        f"{fin:%Y-%m-%d}, in percentage points\n"
+        f"Direct calculation: {h} sessions left, paired historical windows (keeps how "
+        f"the two move together), rescaled to the recent regime (x{k:.2f}), no drift."
+        f"{texte_deja}\n{_texte_quantiles(quantiles(valeurs), ' pp')}\n"
+        "If the question defines the spread differently (log returns, other start "
+        "or end, dividends), adjust."
+    )
+
+
+async def yahoo(client: httpx.AsyncClient, symbole: str) -> Serie | None:
     reponse = await client.get(
         f"https://query1.finance.yahoo.com/v8/finance/chart/{symbole}",
-        params={"range": "1y", "interval": "1d"},
+        params={"range": "2y", "interval": "1d"},
     )
     reponse.raise_for_status()
-    resultat = reponse.json()["chart"]["result"][0]
-    dates = [datetime.fromtimestamp(t, timezone.utc) for t in resultat["timestamp"]]
-    fermetures = resultat["indicators"]["quote"][0]["close"]
-    return resume_des_cours(symbole, dates, fermetures, jours)
+    return serie_yahoo(symbole, reponse.json()["chart"]["result"][0])
 
 
 ############################ Économie ############################
 
 
-def resume_fred(serie: str, texte_csv: str) -> str:
-    lignes = list(csv.reader(io.StringIO(texte_csv)))
+def lire_fred(texte_csv: str) -> list[tuple[date, float]]:
     valeurs = []
-    for ligne in lignes[1:]:
+    for ligne in list(csv.reader(io.StringIO(texte_csv)))[1:]:
         if len(ligne) >= 2:
             try:
-                valeurs.append((ligne[0], float(ligne[1])))
+                valeurs.append((date.fromisoformat(ligne[0][:10]), float(ligne[1])))
             except ValueError:
                 continue  # « . » = valeur manquante
+    return valeurs
+
+
+def ecarts_successifs(valeurs: list[float], n: int = 24) -> list[float]:
+    """Les n dernières variations d'une observation à la suivante."""
+    fenetre = valeurs[-(n + 1):]
+    return [b - a for a, b in zip(fenetre, fenetre[1:])]
+
+
+def resume_fred(serie: str, texte_csv: str, fin: date | None = None) -> str:
+    valeurs = lire_fred(texte_csv)
     if len(valeurs) < 3:
         return ""
     derniers = valeurs[-13:]
-    ecarts = [b[1] - a[1] for a, b in zip(valeurs[-25:], valeurs[-24:])]
-    texte = ", ".join(f"{d} {v:g}" for d, v in derniers)
-    return (
-        f"### FRED {serie}\nLatest observations: {texte}.\n"
-        f"Typical change between observations (std. dev., last 24): "
-        f"{statistics.pstdev(ecarts):.3g}."
-    )
+    ecarts = ecarts_successifs([v for _, v in valeurs])
+    texte = ", ".join(f"{d:%Y-%m-%d} {v:g}" for d, v in derniers)
+    lignes = [
+        f"### FRED {serie}",
+        f"Latest observations: {texte}.",
+        f"Typical change between observations (std. dev., last {len(ecarts)}): "
+        f"{statistics.pstdev(ecarts):.3g}.",
+    ]
+    dernier_jour, dernier = valeurs[-1]
+    if fin and fin > dernier_jour and len(valeurs) >= 40:
+        pas = statistics.median(
+            (b[0] - a[0]).days for a, b in zip(valeurs[-30:], valeurs[-29:])
+        )
+        if pas <= 3:  # quotidienne, jours ouvrés
+            n = seances_entre(dernier_jour, fin)
+            historique = [v for _, v in valeurs[-760:]]
+        else:
+            n = int((fin - dernier_jour).days // pas)
+            historique = [v for _, v in valeurs[-(int(3650 // pas) + 1):]]
+        variations = [historique[i + n] - historique[i] for i in range(len(historique) - n)] if n >= 1 else []
+        if len(variations) >= 20:
+            niveaux = [dernier + v for v in variations]
+            lignes.append(
+                f"Direct calculation for {fin:%Y-%m-%d} ({n} more observations), from "
+                f"historical changes over the same horizon: "
+                f"{_texte_quantiles(quantiles(niveaux))}. Check the unit, the last "
+                "published day and rounding against the resolution source."
+            )
+    return "\n".join(lignes)
 
 
-async def fred(client: httpx.AsyncClient, serie: str) -> str:
+async def fred(client: httpx.AsyncClient, serie: str, fin: date | None) -> str:
     reponse = await client.get(
         "https://fred.stlouisfed.org/graph/fredgraph.csv", params={"id": serie}
     )
     reponse.raise_for_status()
-    return resume_fred(serie, reponse.text)
+    return resume_fred(serie, reponse.text, fin)
 
 
 ####################### Marchés de prédiction #######################
@@ -245,20 +445,34 @@ async def rassembler(
     except Exception as erreur:  # noqa: BLE001
         logger.warning(f"Données : plan en échec : {type(erreur).__name__}")
         return ""
-    symboles, series, recherche = lire_le_plan(reponse)
+    plan = lire_le_plan(reponse)
     if not reglages.COTES_DES_MARCHES:
-        recherche = ""
-    if not (symboles or series or recherche):
+        plan.recherche = ""
+    symboles = list(dict.fromkeys(plan.symboles + [x for p in plan.paires for x in p]))
+    if not (symboles or plan.series or plan.recherche):
         return ""
-    jours = _jours_restants(question, datetime.now(timezone.utc))
+    fin = plan.fin or _date_de_fin(question)
 
     async def avec(client):
-        taches = (
-            [cours(client, s, jours) for s in symboles]
-            + [fred(client, s) for s in series]
-            + ([polymarket(client, recherche)] if recherche else [])
+        series_cours = await asyncio.gather(
+            *[yahoo(client, s) for s in symboles], return_exceptions=True
         )
-        return await asyncio.gather(*taches, return_exceptions=True)
+        par_symbole = {
+            s: r for s, r in zip(symboles, series_cours) if isinstance(r, Serie)
+        }
+        resultats = [r for r in series_cours if isinstance(r, BaseException)]
+        for s in plan.symboles:
+            if s in par_symbole:
+                resultats.append(resume_des_cours(par_symbole[s], fin, plan.debut))
+        for a, b in plan.paires:
+            if a in par_symbole and b in par_symbole:
+                resultats.append(resume_paire(par_symbole[a], par_symbole[b], fin, plan.debut))
+        resultats += await asyncio.gather(
+            *[fred(client, s, fin) for s in plan.series]
+            + ([polymarket(client, plan.recherche)] if plan.recherche else []),
+            return_exceptions=True,
+        )
+        return resultats
 
     if client is None:
         async with httpx.AsyncClient(
