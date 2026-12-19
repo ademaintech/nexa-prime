@@ -378,7 +378,7 @@ def test_tournoi_actif_publie_prevision_et_commentaire(monde, monkeypatch, capsy
     assert "comment" in adresse_2
     assert commentaire["on_post"] == 1 and "32.2" in commentaire["text"]
     # La prévision n'apparaît pas dans les journaux publics.
-    assert "38.6%" not in capsys.readouterr().out
+    assert "32.2%" not in capsys.readouterr().out
 
 
 def test_repetition_publie_dans_la_zone_d_entrainement(monde, monkeypatch):
@@ -395,7 +395,7 @@ def test_repetition_publie_dans_la_zone_d_entrainement(monde, monkeypatch):
     [
         {"usage": 40.0, "limit_remaining": None},
         {"usage": 55.0, "limit_remaining": None},
-        {"usage": 39.5, "limit_remaining": None},  # moins que la réserve
+        {"usage": 39.9, "limit_remaining": None},  # moins que la réserve éco
         {"usage": 0, "limit_remaining": 0},  # limite de la clé épuisée
     ],
 )
@@ -403,6 +403,7 @@ def test_repetition_publie_dans_la_zone_d_entrainement(monde, monkeypatch):
 def test_plafond_atteint_rien_n_est_depense(
     monde, monkeypatch, tmp_path, compteur, mode, code
 ):
+    monkeypatch.setattr(reglages, "ORDRE_DES_ESTIMATIONS", reglages.ORDRE_DES_ESTIMATIONS)
     monkeypatch.setenv("ORACLE_ACTIF", "oui")
     sortie = tmp_path / "sortie"
     monkeypatch.setenv("GITHUB_OUTPUT", str(sortie))
@@ -616,9 +617,13 @@ def test_journal_une_ligne_par_question_avec_chaque_ia(monde, monkeypatch):
     assert len(lignes) == 2
     binaire = next(r for r in lignes if r["lien"].endswith("/1"))
     assert binaire["prevision"] == "32.2 %"
-    assert binaire["Claude : réponse"] == "20.0 %"
-    assert binaire["GPT : réponse"] == "30.0 %"
+    # Chaque estimation est gardée, pas seulement la dernière de chaque modèle.
+    assert binaire["Claude : réponse"] == "20.0 % | 20.0 %"
+    assert binaire["GPT : réponse"] == "30.0 % | 30.0 % | 30.0 %"
     assert binaire["Gemini : réponse"] == "70.0 %"
+    estimations = json.loads(binaire["estimations"])
+    assert sorted(e["valeur"] for e in estimations) == [0.2, 0.2, 0.3, 0.3, 0.3, 0.7]
+    assert json.loads(binaire["courbe"]) == pytest.approx(0.322, abs=1e-3)
     assert float(binaire["cout total $"]) > 0
     assert float(binaire["cout recherche $"]) > 0
     assert all(float(binaire[f"{n} : coût $"]) > 0 for n in journal.COLONNES_IA)
@@ -675,3 +680,74 @@ def test_journal_en_panne_ne_bloque_pas_le_reveil(monde, monkeypatch, capsys):
     servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
     assert main.lancer("essai") == 0
     assert "Journal non mis à jour" in capsys.readouterr().out
+
+
+def test_commentaire_refuse_garde_puis_repose(monde, monkeypatch):
+    """Prévision acceptée, commentaire refusé : aucun second dépôt, et le
+    commentaire est reposté au réveil suivant."""
+    monkeypatch.setenv("ORACLE_ACTIF", "oui")
+    monkeypatch.setenv("ORACLE_TOURNOIS", "1")
+    poster = monde.poster
+    refus = {"actif": True}
+
+    def poster_avec_refus(adresse, json=None, **autres):
+        if "comment" in adresse and refus["actif"]:
+            raise RuntimeError("refusé")
+        return poster(adresse, json=json, **autres)
+
+    monkeypatch.setattr(requests, "post", poster_avec_refus)
+    servir(monkeypatch, {1: [question_binaire()]})
+    main.lancer("tournoi")
+    (attente,) = journal.lire(journal.chemin_attente())
+    assert attente["depot"] == "ok" and attente["commentaire"].startswith("échec")
+    assert attente["post"] == "1" and "32.2" in attente["a_reposter"]
+    depots = [a for a, _ in monde.envois if a.endswith("/questions/forecast/")]
+    assert len(depots) == 1
+    # Réveil suivant : la question est déjà prévue, seul le commentaire repart.
+    refus["actif"] = False
+    servir(monkeypatch, {1: [question_binaire(already_forecasted=True)]})
+    assert main.lancer("tournoi") == 0
+    assert [a for a, _ in monde.envois if a.endswith("/questions/forecast/")] == depots
+    assert sum("comment" in a for a, _ in monde.envois) == 1
+    (attente,) = journal.lire(journal.chemin_attente())
+    assert attente["commentaire"] == "ok (reposté)" and attente["a_reposter"] == ""
+
+
+def test_journal_public_sans_texte_prive(monde, monkeypatch):
+    servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
+    main.lancer("repetition")
+    (r,) = journal.lire(journal.chemin_public())
+    assert r["depot"] == "ok" and r["commentaire"] == "ok" and r["a_reposter"] == ""
+
+
+def test_resultats_relus_au_hasard_sans_blocage(monde, monkeypatch):
+    lignes = [
+        {"lien": f"https://www.metaculus.com/questions/{i}/", "fermeture": "2020-01-01T00:00:00+00:00"}
+        for i in range(12)
+    ]
+    journal.ecrire(journal.chemin_public(), lignes)
+    vus = set()
+
+    class Client:
+        def get_question_by_url(self, lien):
+            vus.add(lien)
+            return type("Q", (), {"resolution_string": "yes" if lien.endswith("/11/") else None})()
+
+    for _ in range(10):
+        journal.completer_les_resultats(Client())
+    assert len(vus) == 12
+
+
+def test_openrouter_presque_a_sec_mode_economique(monde, monkeypatch, capsys):
+    """Moins d'1 $ chez OpenRouter : le bot continue avec GPT seul (OpenAI)."""
+    monkeypatch.setattr(reglages, "ORDRE_DES_ESTIMATIONS", reglages.ORDRE_DES_ESTIMATIONS)
+    monkeypatch.setenv("ORACLE_ACTIF", "oui")
+    monkeypatch.setenv("ORACLE_TOURNOIS", "1")
+    monde.compteur = {"usage": 39.5, "limit_remaining": None}
+    servir(monkeypatch, {1: [question_binaire()]})
+    assert main.lancer("tournoi") == 0
+    sortie = capsys.readouterr().out
+    assert "Mode économique" in sortie and "presque épuisé" in sortie
+    previsions = [m for m, _ in monde.appels if m in reglages.PREVISIONNISTES]
+    assert previsions == [GPT] * 3
+    assert len([a for a, _ in monde.envois if a.endswith("/questions/forecast/")]) == 1

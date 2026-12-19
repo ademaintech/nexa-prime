@@ -127,3 +127,12 @@ DONNEES_CHIFFREES = True
 # Cotes des marchés de prédiction (données et recherche). Coupé seulement au
 # banc en direct, qui note le bot contre ces mêmes cotes.
 COTES_DES_MARCHES = True
+
+# Mode économique : quand OpenRouter approche de son plafond (moins de
+# RESERVE_PAR_QUESTION), le bot ne s'arrête pas. Seul le prévisionniste payé
+# directement (GPT, chez OpenAI) estime, 3 fois ; OpenRouter ne paie plus que la
+# recherche web, environ 0,05 $ par question. Une question ratée vaut 0 point.
+RESERVE_ECO_OPENROUTER = 0.15
+ESTIMATIONS_ECO = 3
+# Sous ce reste, chez un fournisseur, le bilan de chaque réveil prévient.
+ALERTE_DOLLARS = 5.0

@@ -185,6 +185,48 @@ class Budget:
         restes = [self.reste, *(self.reste_direct(nom) for nom in self.directs)]
         return math.floor(min(restes) / reglages.RESERVE_PAR_QUESTION)
 
+    def previsionniste_eco(self) -> int | None:
+        """Indice du prévisionniste payé hors OpenRouter qui a encore de quoi
+        travailler, pour le mode économique ; None s'il n'y en a pas."""
+        for i, modele in enumerate(reglages.PREVISIONNISTES):
+            nom = fournisseur(modele)
+            if nom in self.directs and self.reste_direct(nom) >= reglages.RESERVE_PAR_QUESTION:
+                return i
+        return None
+
+    @property
+    def mode(self) -> str:
+        """normal, economique (OpenRouter presque à sec) ou arret."""
+        if self.questions_possibles >= 1:
+            return "normal"
+        if self.previsionniste_eco() is not None and self.reste >= reglages.RESERVE_ECO_OPENROUTER:
+            return "economique"
+        return "arret"
+
+    @property
+    def questions_possibles_eco(self) -> int:
+        i = self.previsionniste_eco()
+        if i is None:
+            return 0
+        nom = fournisseur(reglages.PREVISIONNISTES[i])
+        return min(
+            math.floor(self.reste / reglages.RESERVE_ECO_OPENROUTER),
+            math.floor(self.reste_direct(nom) / reglages.RESERVE_PAR_QUESTION),
+        )
+
+    def alertes(self) -> list[str]:
+        sortie = []
+        restes = {"OpenRouter": self.reste, **{n: self.reste_direct(n) for n in self.directs}}
+        for nom, reste in restes.items():
+            if reste < reglages.ALERTE_DOLLARS:
+                sortie.append(f"⚠️ Budget {nom} presque épuisé : il reste {reste:.2f} $.")
+        if self.mode == "economique":
+            sortie.append(
+                "⚠️ Mode économique : OpenRouter est presque à sec, seul GPT estime "
+                "(payé chez OpenAI), pour ne rater aucune question."
+            )
+        return sortie
+
     def en_clair(self) -> str:
         lignes = [
             f"Dépensé avant ce réveil : {self.depense:.2f} $ "

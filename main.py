@@ -165,6 +165,25 @@ def enregistrer_les_rapports(resultats: list) -> None:
             chemin.write_text(rapport.explanation, encoding="utf-8")
 
 
+def reposter_les_commentaires(client) -> list[str]:
+    """Commentaires refusés à un réveil précédent : on les repose (règlement :
+    chaque prévision du tournoi doit avoir son commentaire)."""
+    problemes = []
+    try:
+        a_faire = journal.commentaires_a_reposter()
+    except Exception as erreur:
+        return [f"Commentaires en attente illisibles ({type(erreur).__name__})"]
+    for r in a_faire:
+        try:
+            client.post_question_comment(int(r["post"]), r["a_reposter"])
+            journal.commentaire_repose(r["post"])
+        except Exception as erreur:
+            problemes.append(
+                f"Commentaire toujours refusé pour {r.get('lien')} ({type(erreur).__name__})"
+            )
+    return problemes
+
+
 def tenir_le_journal(mode, questions, resultats, client) -> None:
     """Le journal ne doit jamais faire échouer un réveil."""
     try:
@@ -197,20 +216,29 @@ def lancer(mode: str, max_questions: int | None = None) -> int:
         print(texte)
         resumer(texte)
         return 1
-    if budget.questions_possibles < 1:
+    if budget.mode == "arret":
         signaler_le_plafond(budget)
         # En tournoi, c'est tournoi.yaml qui prévient, une seule fois.
         return 0 if en_tournoi else 1
+    possibles = budget.questions_possibles
+    for alerte in budget.alertes():
+        print(alerte)
+        resumer(alerte)
+    if budget.mode == "economique":
+        reglages.ORDRE_DES_ESTIMATIONS = [budget.previsionniste_eco()] * reglages.ESTIMATIONS_ECO
+        possibles = budget.questions_possibles_eco
 
     bot = Oracle(publier=mode != "essai")
     trouvees, problemes = charger_les_questions(
         bot.metaculus_client, tournois_vises(mode)
     )
+    if en_tournoi:
+        problemes += reposter_les_commentaires(bot.metaculus_client)
     questions = trier_les_questions(
         trouvees,
         sauter_deja_faites=en_tournoi,
         maximum=min(
-            budget.questions_possibles,
+            possibles,
             (
                 reglages.MAX_QUESTIONS_TOURNOI
                 if en_tournoi
