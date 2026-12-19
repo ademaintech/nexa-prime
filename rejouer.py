@@ -2,7 +2,7 @@
 Simulation du score : rejoue plusieurs façons de combiner les estimations
 gardées dans le journal, sur les questions déjà tranchées. Gratuit, hors ligne.
 
-  python rejouer.py [chemin/du/journal.csv]
+  python rejouer.py [chemin/du/journal.csv] [--tout]   (--tout : essais compris)
 
 Chaque ligne du journal garde les six estimations complètes (colonne
 « estimations ») et de quoi rebâtir la question (« question »). On recalcule la
@@ -83,15 +83,18 @@ def variantes_choix(estimations: list[dict]) -> dict[str, dict[str, float]]:
 
 
 def variantes_courbes(estimations: list[dict], question) -> dict[str, list[tuple[float, float]]]:
-    """Courbes (valeur, probabilité cumulée) de chaque variante."""
+    """Courbes (valeur, probabilité cumulée) de chaque variante, chacune passée
+    par la même conversion finale que la production (NumericDistribution)."""
     from forecasting_tools.data_models.numeric_report import NumericDistribution, Percentile
 
-    courbes, familles = [], []
+    from oracle import moyenne_des_courbes
+
+    predictions, familles = [], []
     for e in estimations:
         points = [Percentile(percentile=p, value=v) for p, v in e["valeur"]]
-        cdf = NumericDistribution.from_question(points, question).get_cdf()
-        courbes.append(cdf)
+        predictions.append(NumericDistribution.from_question(points, question))
         familles.append(famille(e["modele"]))
+    courbes = [p.get_cdf() for p in predictions]
     axe = [pt.value for pt in courbes[0]]
     colonnes = list(zip(*[[pt.percentile for pt in c] for c in courbes]))
     par_famille: dict[str, list[int]] = {}
@@ -101,10 +104,16 @@ def variantes_courbes(estimations: list[dict], question) -> dict[str, list[tuple
     def familles_egales(col):
         return statistics.fmean(statistics.fmean(col[i] for i in idx) for idx in par_famille.values())
 
+    def finale(probas) -> list[tuple[float, float]]:
+        points = [Percentile(value=x, percentile=p) for x, p in zip(axe, probas)]
+        cdf = NumericDistribution.from_question(points, question).get_cdf()
+        return [(pt.value, pt.percentile) for pt in cdf]
+
+    production = moyenne_des_courbes(predictions, question).get_cdf()
     return {
-        "production : moyenne des courbes": list(zip(axe, map(statistics.fmean, colonnes))),
-        "médiane des courbes": list(zip(axe, map(statistics.median, colonnes))),
-        "familles à poids égal": list(zip(axe, map(familles_egales, colonnes))),
+        "production : moyenne des courbes": [(pt.value, pt.percentile) for pt in production],
+        "médiane des courbes": finale(list(map(statistics.median, colonnes))),
+        "familles à poids égal": finale(list(map(familles_egales, colonnes))),
     }
 
 
@@ -121,18 +130,22 @@ def score_choix(probas: dict[str, float], bonne: str) -> float:
 
 
 def score_courbe(courbe: list[tuple[float, float]], valeur: float, question) -> float:
+    """Convention de Metaculus : la case i couvre ]x(i-1) ; x(i)], la borne basse
+    fermée appartient à la première case, à une tolérance numérique près.
+    Facteur 50 (nombres, dates, discrètes), uniforme de référence."""
     valeurs = [v for v, _ in courbe]
     probas = [p for _, p in courbe]
     n = len(courbe) - 1
     ouvertes = int(bool(question.open_lower_bound)) + int(bool(question.open_upper_bound))
-    if valeur < valeurs[0]:
+    tolerance = 1e-10 * max(1.0, abs(valeurs[-1] - valeurs[0]))
+    if valeur < valeurs[0] - tolerance:
         masse, uniforme = probas[0], (0.05 if question.open_lower_bound else 1e-4)
-    elif valeur >= valeurs[-1]:
+    elif valeur > valeurs[-1] + tolerance:
         masse, uniforme = 1 - probas[-1], (0.05 if question.open_upper_bound else 1e-4)
     else:
-        i = max(j for j in range(n) if valeurs[j] <= valeur)
-        masse, uniforme = probas[i + 1] - probas[i], (1 - 0.05 * ouvertes) / n
-    return 100 * math.log(max(masse, 1e-6) / uniforme) / 2
+        i = next((j for j in range(1, n + 1) if valeurs[j] >= valeur - tolerance), n)
+        masse, uniforme = probas[i] - probas[i - 1], (1 - 0.05 * ouvertes) / n
+    return 50 * math.log(max(masse, 1e-6) / uniforme)
 
 
 def valeur_numerique(resultat: str, question) -> float | None:
@@ -150,6 +163,15 @@ def valeur_numerique(resultat: str, question) -> float | None:
         return None
 
 
+def _question_json(r: dict) -> str:
+    """Colonne « question_json » ; les premières lignes l'appelaient « question »."""
+    for nom in ("question_json", "question"):
+        texte = (r.get(nom) or "").strip()
+        if texte.startswith("{"):
+            return texte
+    return "{}"
+
+
 def scores_d_une_ligne(r: dict) -> dict[str, float]:
     from forecasting_tools import (
         BinaryQuestion,
@@ -157,6 +179,7 @@ def scores_d_une_ligne(r: dict) -> dict[str, float]:
         MultipleChoiceQuestion,
         NumericQuestion,
     )
+    from forecasting_tools.data_models.questions import DiscreteQuestion
 
     resultat = (r.get("resultat") or "").strip()
     try:
@@ -172,9 +195,9 @@ def scores_d_une_ligne(r: dict) -> dict[str, float]:
     if genre == "MultipleChoice":
         return {k: score_choix(p, resultat) for k, p in variantes_choix(estimations).items()}
     if genre in ("Numeric", "Date", "Discrete"):
-        classe = DateQuestion if genre == "Date" else NumericQuestion
+        classe = {"Date": DateQuestion, "Discrete": DiscreteQuestion}.get(genre, NumericQuestion)
         try:
-            question = classe.from_json(json.loads(r.get("question") or "{}"))
+            question = classe.from_json(json.loads(_question_json(r)))
         except Exception:  # noqa: BLE001
             return {}
         valeur = valeur_numerique(resultat, question)
@@ -188,9 +211,26 @@ def scores_d_une_ligne(r: dict) -> dict[str, float]:
     return {}
 
 
-def comparer(lignes: list[dict], graine: int = 42) -> str:
-    par_genre: dict[str, list[dict[str, float]]] = {}
+def retenues(lignes: list[dict], modes=("tournoi",)) -> list[dict]:
+    """Une seule ligne par question réellement déposée, la dernière : un essai,
+    un dépôt raté puis réussi ne comptent pas trois fois."""
+    gardees: dict[str, dict] = {}
     for r in lignes:
+        if r.get("mode") not in modes:
+            continue
+        if r.get("mode") == "tournoi" and r.get("depot") and r.get("depot") != "ok":
+            continue
+        try:
+            numero = json.loads(_question_json(r)).get("id_of_question")
+        except json.JSONDecodeError:
+            numero = None
+        gardees[f"{r.get('lien', '')}#{numero}"] = r
+    return list(gardees.values())
+
+
+def comparer(lignes: list[dict], graine: int = 42, modes=("tournoi",)) -> str:
+    par_genre: dict[str, list[dict[str, float]]] = {}
+    for r in retenues(lignes, modes):
         scores = scores_d_une_ligne(r)
         if scores:
             par_genre.setdefault(r.get("type", "?"), []).append(scores)
@@ -219,4 +259,5 @@ def comparer(lignes: list[dict], graine: int = 42) -> str:
 
 if __name__ == "__main__":
     chemin = Path(sys.argv[1]) if len(sys.argv) > 1 else journal.chemin_public()
-    print(comparer(journal.lire(chemin)))
+    modes = ("tournoi", "essai", "repetition") if "--tout" in sys.argv else ("tournoi",)
+    print(comparer(journal.lire(chemin), modes=modes))

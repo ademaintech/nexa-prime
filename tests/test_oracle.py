@@ -777,3 +777,45 @@ def test_moyenne_des_courbes_exacte():
     m = oracle.moyenne_des_courbes([a, b], q)
     for pa, pb, pm in zip(a.get_cdf(), b.get_cdf(), m.get_cdf()):
         assert pm.percentile == pytest.approx((pa.percentile + pb.percentile) / 2, abs=0.02)
+
+
+def test_attente_chiffree_et_relue(tmp_path, monkeypatch):
+    chemin = tmp_path / "attente" / "attente.csv"
+    monkeypatch.setenv("ORACLE_ATTENTE", str(chemin))
+    monkeypatch.setenv("METACULUS_TOKEN", "jeton-de-test")
+    import journal
+
+    # Un ancien fichier en clair se relit, puis repart chiffré.
+    chemin.parent.mkdir(parents=True)
+    chemin.write_text("date,question,prevision\n2026-12-19,Q,0.4\n", encoding="utf-8")
+    lignes = journal.lire(chemin)
+    assert lignes[0]["prevision"] == "0.4"
+    journal.ecrire(chemin, lignes)
+    brut = chemin.read_bytes()
+    assert b"0.4" not in brut and b"question" not in brut
+    assert journal.lire(chemin)[0]["prevision"] == "0.4"
+    # Le journal public, lui, reste en clair.
+    public = tmp_path / "journal.csv"
+    journal.ecrire(public, lignes)
+    assert b"0.4" in public.read_bytes()
+
+
+def test_cout_facture_par_openrouter_prioritaire():
+    from types import SimpleNamespace
+
+    import budget
+
+    reponse = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=0, cost=0.0321))
+    assert budget.cout_d_un_appel("openrouter/anthropic/claude-haiku-5.5:online", reponse) == 0.0321
+    sans = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=1_000_000, completion_tokens=0))
+    assert abs(budget.cout_d_un_appel("openrouter/anthropic/claude-haiku-5.5", sans) - 0.10) < 1e-9
+
+
+def test_rapprochement_openrouter_signale_un_ecart():
+    import budget
+    import main
+
+    budget.PAR_MODELE.lignes = {"openrouter/x": [1, 0, 0, 0, 0.50]}
+    texte = main.rapprocher_openrouter(budget.Budget(10.0, None), budget.Budget(11.2, None))
+    assert "1.20 $ au compteur réel" in texte and "0.50 $ estimés" in texte and "⚠️" in texte
+    budget.PAR_MODELE.lignes = {}

@@ -40,12 +40,13 @@ ENTETES = {"User-Agent": "Mozilla/5.0 (forecasting research bot)"}
 MAX_SYMBOLES = 3
 MAX_SERIES = 3
 MAX_MARCHES = 6
+MIN_FENETRES = 60  # fenêtres historiques minimales pour un calcul direct
 VOLUME_MIN_MARCHE = 5000
 
 CONSIGNE_PLAN = """You help a forecaster gather hard data. Read the question and answer with JSON only:
 {{"symbols": [...], "pairs": [...], "fred_series": [...], "start_date": "", "target_date": "", "market_search": "..."}}
 - "symbols": Yahoo Finance tickers whose price history matters (stocks like "NVDA", indices like "^GSPC", "^IXIC", "^VIX", crypto like "BTC-USD", currencies like "EURUSD=X" or "TRY=X", futures like "CL=F", "GC=F"). At most 3. Empty if prices do not matter.
-- "pairs": when the question compares two assets (e.g. the return of NVDA minus the return of MSFT), the pair as ["NVDA", "MSFT"] in the order of the question. At most 2 pairs. Empty otherwise.
+- "pairs": when the question compares two assets (e.g. the return of NVDA minus the return of MSFT), the pair as a list of two tickers in the order of the question, e.g. "pairs": [["NVDA", "MSFT"]]. At most 2 pairs. Empty otherwise.
 - "start_date", "target_date": the dates (YYYY-MM-DD) the measured quantity starts from and ends at, read from the question (e.g. "close on 2027-01-04"). Empty if not stated.
 - "fred_series": FRED series ids for official economic data the question depends on (e.g. "UNRATE", "CPIAUCSL", "PAYEMS", "FEDFUNDS", "DGS10", "UMCSENT"). Only ids you are sure exist. At most 3. Empty if none.
 - "market_search": 2 to 6 keywords to look for the same event on Polymarket. Empty if a prediction market on it is unlikely.
@@ -231,7 +232,8 @@ def resume_des_cours(serie: Serie, fin: date | None, debut: date | None = None) 
     if fin is None or fin <= jour:
         return "\n".join(lignes)
     h = seances_entre(jour, fin, serie.crypto)
-    if h < 1:
+    if h < 1 or len(c) - h < MIN_FENETRES:
+        # Horizon trop long pour l'historique : pas de calcul plutôt qu'un faux.
         return "\n".join(lignes)
     k = _regime(rendements)
     logs = [math.log(x) for x in c]
@@ -251,6 +253,17 @@ def resume_des_cours(serie: Serie, fin: date | None, debut: date | None = None) 
             deja = (
                 f" Already reached since {debut:%Y-%m-%d}: high {max(h_deja):,.4g}, "
                 f"low {min(b_deja):,.4g}."
+            )
+    if debut and debut > jour:
+        # Période qui commence dans le futur : son rendement ne dépend que des
+        # séances entre son début et sa fin, pas de celles d'ici là.
+        h_periode = seances_entre(debut, fin, serie.crypto)
+        if 1 <= h_periode and len(c) - h_periode >= MIN_FENETRES:
+            rendements_periode = [100 * (math.exp(k * v) - 1) for v in fenetres(logs, h_periode)]
+            deja += (
+                f" Return from the {debut:%Y-%m-%d} close to {fin:%Y-%m-%d} "
+                f"({h_periode} sessions, window starts in the future): "
+                f"{_texte_quantiles(quantiles(rendements_periode), '%')}."
             )
     lignes.append(
         f"Direct calculation for {fin:%Y-%m-%d}: {h} trading sessions left (exchange "
@@ -275,24 +288,31 @@ def resume_paire(a: Serie, b: Serie, fin: date | None, debut: date | None) -> st
     jour = communes[-1]
     if fin <= jour:
         return ""
-    h = seances_entre(jour, fin)
-    if h < 1:
+    futur = bool(debut and debut > jour)
+    # Période future : seules ses propres séances comptent, rien n'est réalisé.
+    h = seances_entre(debut, fin) if futur else seances_entre(jour, fin)
+    if h < 1 or len(communes) - h < MIN_FENETRES:
         return ""
-    depart = debut if debut and debut <= jour else jour
+    depart = debut if debut and not futur else jour
     a0, b0 = a.cloture_au(depart), b.cloture_au(depart)
     if not a0 or not b0:
         return ""
-    deja_a, deja_b = ca[jour] / a0, cb[jour] / b0
+    deja_a, deja_b = (1.0, 1.0) if futur else (ca[jour] / a0, cb[jour] / b0)
     ecarts_jour = [(la[i + 1] - la[i]) - (lb[i + 1] - lb[i]) for i in range(len(la) - 1)]
     k = _regime(ecarts_jour)
     va, vb = fenetres(la, h), fenetres(lb, h)
     valeurs = [
         100 * (deja_a * math.exp(k * x) - deja_b * math.exp(k * y)) for x, y in zip(va, vb)
     ]
-    sur = f"since the {depart:%Y-%m-%d} close" if depart != jour else f"from the {jour:%Y-%m-%d} close"
+    if futur:
+        sur = f"from the {debut:%Y-%m-%d} close (window starts in the future)"
+    elif depart != jour:
+        sur = f"since the {depart:%Y-%m-%d} close"
+    else:
+        sur = f"from the {jour:%Y-%m-%d} close"
     texte_deja = (
         f" Already realised {sur}: {a.symbole} {100 * (deja_a - 1):+.2f}%, "
-        f"{b.symbole} {100 * (deja_b - 1):+.2f}%." if depart != jour else ""
+        f"{b.symbole} {100 * (deja_b - 1):+.2f}%." if depart != jour and not futur else ""
     )
     return (
         f"### Return of {a.symbole} minus return of {b.symbole}, {sur} to "
@@ -474,12 +494,22 @@ async def rassembler(
             s: r for s, r in zip(symboles, series_cours) if isinstance(r, Serie)
         }
         resultats = [r for r in series_cours if isinstance(r, BaseException)]
+
+        def sans_echec(fonction, *args):
+            # Un calcul impossible n'emporte pas les autres sources.
+            try:
+                return fonction(*args)
+            except Exception as erreur:  # noqa: BLE001
+                return erreur
+
         for s in plan.symboles:
             if s in par_symbole:
-                resultats.append(resume_des_cours(par_symbole[s], fin, plan.debut))
+                resultats.append(sans_echec(resume_des_cours, par_symbole[s], fin, plan.debut))
         for a, b in plan.paires:
             if a in par_symbole and b in par_symbole:
-                resultats.append(resume_paire(par_symbole[a], par_symbole[b], fin, plan.debut))
+                resultats.append(
+                    sans_echec(resume_paire, par_symbole[a], par_symbole[b], fin, plan.debut)
+                )
         resultats += await asyncio.gather(
             *[fred(client, s, fin) for s in plan.series]
             + ([polymarket(client, plan.recherche)] if plan.recherche else []),
