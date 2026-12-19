@@ -165,6 +165,25 @@ def enregistrer_les_rapports(resultats: list) -> None:
             chemin.write_text(rapport.explanation, encoding="utf-8")
 
 
+def reposter_les_commentaires(client) -> list[str]:
+    """Commentaires refusés à un réveil précédent : on les repose (règlement :
+    chaque prévision du tournoi doit avoir son commentaire)."""
+    problemes = []
+    try:
+        a_faire = journal.commentaires_a_reposter()
+    except Exception as erreur:
+        return [f"Commentaires en attente illisibles ({type(erreur).__name__})"]
+    for r in a_faire:
+        try:
+            client.post_question_comment(int(r["post"]), r["a_reposter"])
+            journal.commentaire_repose(r["post"])
+        except Exception as erreur:
+            problemes.append(
+                f"Commentaire toujours refusé pour {r.get('lien')} ({type(erreur).__name__})"
+            )
+    return problemes
+
+
 def tenir_le_journal(mode, questions, resultats, client) -> None:
     """Le journal ne doit jamais faire échouer un réveil."""
     try:
@@ -206,6 +225,8 @@ def lancer(mode: str, max_questions: int | None = None) -> int:
     trouvees, problemes = charger_les_questions(
         bot.metaculus_client, tournois_vises(mode)
     )
+    if en_tournoi:
+        problemes += reposter_les_commentaires(bot.metaculus_client)
     questions = trier_les_questions(
         trouvees,
         sauter_deja_faites=en_tournoi,

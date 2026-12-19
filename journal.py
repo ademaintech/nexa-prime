@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import contextvars
 import csv
+import json
 import logging
 import os
+import random
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,7 +50,14 @@ COLONNES = (
     + ["cout recherche $"]
     + [f"{nom} : coût $" for nom in COLONNES_IA]
     + ["cout autres $", "cout total $", "resultat"]
+    # Pour rejouer le score après coup : chaque estimation complète, la
+    # prévision finale complète, la compétition, la version du code, et si le
+    # dépôt et le commentaire ont bien été acceptés par Metaculus.
+    + ["tournoi", "version", "estimations", "courbe", "depot", "commentaire"]
+    # Privé (attente.csv seulement) : de quoi reposter un commentaire refusé.
+    + ["post", "a_reposter"]
 )
+PRIVEES = ("a_reposter",)
 
 
 def _date(valeur: float) -> str:
@@ -76,6 +85,30 @@ def en_texte(valeur: object, est_une_date: bool = False) -> str:
     return str(valeur)
 
 
+def en_donnees(valeur: object) -> object:
+    """Une prévision complète, en données JSON (pour rejouer le score)."""
+    if valeur is None:
+        return None
+    if isinstance(valeur, (int, float)):
+        return round(float(valeur), 5)
+    options = getattr(valeur, "predicted_options", None)
+    if options is not None:
+        return {o.option_name: round(o.probability, 5) for o in options}
+    percentiles = getattr(valeur, "declared_percentiles", None)
+    if percentiles:
+        return [[round(p.percentile, 4), p.value] for p in percentiles]
+    return str(valeur)
+
+
+def courbe_finale(prediction: object) -> object:
+    """La prévision déposée : probabilité, options, ou les 201 points de la courbe."""
+    try:
+        cdf = prediction.get_cdf()  # type: ignore[union-attr]
+    except AttributeError:
+        return en_donnees(prediction)
+    return [[round(p.percentile, 5), p.value] for p in cdf]
+
+
 def finale_lisible(rapport) -> str:
     """« 10.00% chance of value below X » → « p10 X »."""
     import re
@@ -97,8 +130,13 @@ def finale_lisible(rapport) -> str:
 
 @dataclass
 class Fiche:
-    reponses: dict[str, str] = field(default_factory=dict)  # nom court → texte
+    reponses: dict[str, list[str]] = field(default_factory=dict)  # nom court → textes
     couts: dict[str, float] = field(default_factory=dict)  # modèle → $
+    estimations: list[dict] = field(default_factory=list)  # chaque estimation complète
+    depot: str = ""
+    commentaire: str = ""
+    post: str = ""
+    a_reposter: str = ""
 
 
 @dataclass
@@ -117,8 +155,15 @@ class Carnet:
         couts = self.fiche(url).couts
         couts[modele] = couts.get(modele, 0.0) + cout
 
-    def noter_reponse(self, url: str, modele: str, texte: str) -> None:
-        self.fiche(url).reponses[nom_court(modele)] = texte
+    def noter_reponse(
+        self, url: str, modele: str, texte: str, valeur: object = None
+    ) -> None:
+        fiche = self.fiche(url)
+        fiche.reponses.setdefault(nom_court(modele), []).append(texte)
+        fiche.estimations.append(
+            {"modele": modele, "appel": len(fiche.estimations) + 1,
+             "valeur": en_donnees(valeur)}
+        )
 
 
 CARNET = Carnet()
@@ -137,6 +182,9 @@ def ligne(mode: str, question, rapport) -> dict[str, str]:
             prevision = finale_lisible(rapport)
     else:
         prevision = f"échec ({type(rapport).__name__})"
+    courbe = (
+        courbe_finale(rapport.prediction) if isinstance(rapport, ForecastReport) else None
+    )
     couts = fiche.couts
     par_ia = {
         nom_court(m): couts.get(m, 0.0) for m in reglages.PREVISIONNISTES
@@ -157,9 +205,17 @@ def ligne(mode: str, question, rapport) -> dict[str, str]:
         "cout autres $": f"{autres:.5f}",
         "cout total $": f"{total:.5f}",
         "resultat": "",
+        "tournoi": ",".join(getattr(question, "tournament_slugs", None) or []),
+        "version": os.getenv("GITHUB_SHA", "")[:7],
+        "estimations": json.dumps(fiche.estimations, ensure_ascii=False),
+        "courbe": json.dumps(courbe) if courbe is not None else "",
+        "depot": fiche.depot,
+        "commentaire": fiche.commentaire,
+        "post": fiche.post,
+        "a_reposter": fiche.a_reposter,
     }
     for nom in COLONNES_IA:
-        valeurs[f"{nom} : réponse"] = fiche.reponses.get(nom, "")
+        valeurs[f"{nom} : réponse"] = " | ".join(fiche.reponses.get(nom, []))
         valeurs[f"{nom} : coût $"] = f"{par_ia.get(nom, 0.0):.5f}"
     return valeurs
 
@@ -208,11 +264,11 @@ def ranger(mode: str, nouvelles: list[dict[str, str]]) -> None:
     if mode == "tournoi":
         attente += nouvelles
     else:
-        public += nouvelles
+        public += [{**r, **{c: "" for c in PRIVEES}} for r in nouvelles]
     if mode == "tournoi":
         fermees = [r for r in attente if est_fermee(r, maintenant)]
         attente = [r for r in attente if not est_fermee(r, maintenant)]
-        public += fermees
+        public += [{**r, **{c: "" for c in PRIVEES}} for r in fermees]
         ecrire(chemin_attente(), attente)
     if public or chemin_public().exists():
         ecrire(chemin_public(), public)
@@ -225,13 +281,19 @@ def completer_les_resultats(client, maximum: int = 10) -> None:
     maintenant = datetime.now(timezone.utc)
     vus: dict[str, str] = {}
     change = False
+    # Au hasard parmi les liens en attente : dix questions lentes à trancher ne
+    # bloquent pas les suivantes.
+    en_attente = sorted(
+        {r.get("lien", "") for r in lignes if not r.get("resultat") and est_fermee(r, maintenant)}
+    )
+    a_voir = set(random.sample(en_attente, min(maximum, len(en_attente))))
     for r in lignes:
         if r.get("resultat") or not est_fermee(r, maintenant):
             continue
         lien = r.get("lien", "")
+        if lien not in a_voir:
+            continue
         if lien not in vus:
-            if len(vus) >= maximum:
-                continue
             try:
                 question = client.get_question_by_url(lien)
                 vus[lien] = question.resolution_string or ""
@@ -243,3 +305,21 @@ def completer_les_resultats(client, maximum: int = 10) -> None:
             change = True
     if change:
         ecrire(chemin, lignes)
+
+
+def commentaires_a_reposter() -> list[dict[str, str]]:
+    """Questions du tournoi dont la prévision est passée mais pas le commentaire."""
+    maintenant = datetime.now(timezone.utc)
+    return [
+        r for r in lire(chemin_attente())
+        if r.get("a_reposter") and r.get("post") and not est_fermee(r, maintenant)
+    ]
+
+
+def commentaire_repose(post: str) -> None:
+    lignes = lire(chemin_attente())
+    for r in lignes:
+        if r.get("post") == post and r.get("a_reposter"):
+            r["a_reposter"] = ""
+            r["commentaire"] = "ok (reposté)"
+    ecrire(chemin_attente(), lignes)

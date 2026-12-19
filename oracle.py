@@ -70,6 +70,61 @@ class ClientLectureSeule(MetaculusClient):
     _post_bulk_forecasts_and_comments = _refuser
 
 
+class ClientSuivi(MetaculusClient):
+    """
+    Client Metaculus qui publie, note dans le journal si la prévision et le
+    commentaire ont été acceptés, et réessaie le commentaire. La bibliothèque
+    dépose la prévision puis le commentaire : si seul le second échoue, la
+    question est déjà « prévue » et ne serait plus jamais reprise. Le texte est
+    alors gardé (en privé) pour être reposté au réveil suivant.
+    """
+
+    def _fiche(self):
+        url = journal.question_courante.get()
+        return journal.CARNET.fiche(url) if url else None
+
+    def _deposer(self, methode, *args, **kwargs):
+        fiche = self._fiche()
+        try:
+            resultat = methode(*args, **kwargs)
+        except Exception as erreur:
+            if fiche:
+                fiche.depot = f"échec ({type(erreur).__name__})"
+            raise
+        if fiche:
+            fiche.depot = "ok"
+        return resultat
+
+    def post_binary_question_prediction(self, *args, **kwargs):
+        return self._deposer(super().post_binary_question_prediction, *args, **kwargs)
+
+    def post_numeric_question_prediction(self, *args, **kwargs):
+        return self._deposer(super().post_numeric_question_prediction, *args, **kwargs)
+
+    def post_multiple_choice_question_prediction(self, *args, **kwargs):
+        return self._deposer(
+            super().post_multiple_choice_question_prediction, *args, **kwargs
+        )
+
+    def post_question_comment(self, post_id, comment_text, *args, **kwargs):
+        # La bibliothèque réessaie déjà 3 fois en cas de souci réseau.
+        fiche = self._fiche()
+        if fiche:
+            fiche.post = str(post_id)
+        try:
+            resultat = super().post_question_comment(
+                post_id, comment_text, *args, **kwargs
+            )
+        except Exception as erreur:
+            if fiche:
+                fiche.commentaire = f"échec ({type(erreur).__name__})"
+                fiche.a_reposter = comment_text
+            raise
+        if fiche:
+            fiche.commentaire = "ok"
+        return resultat
+
+
 def declarer_les_prix() -> None:
     litellm.register_model(
         {
@@ -91,7 +146,7 @@ class Oracle(FallTemplateBot2026):
         declarer_les_prix()
         kwargs.setdefault(
             "metaculus_client",
-            MetaculusClient() if publier else ClientLectureSeule(),
+            ClientSuivi() if publier else ClientLectureSeule(),
         )
         super().__init__(
             research_reports_per_question=1,
@@ -259,6 +314,7 @@ class Oracle(FallTemplateBot2026):
             journal.en_texte(
                 prevision.prediction_value, isinstance(question, DateQuestion)
             ),
+            prevision.prediction_value,
         )
         return prevision
 
