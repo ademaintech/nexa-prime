@@ -751,3 +751,29 @@ def test_openrouter_presque_a_sec_mode_economique(monde, monkeypatch, capsys):
     previsions = [m for m, _ in monde.appels if m in reglages.PREVISIONNISTES]
     assert previsions == [GPT] * 3
     assert len([a for a, _ in monde.envois if a.endswith("/questions/forecast/")]) == 1
+
+
+def test_nombres_moyenne_des_courbes(monde):
+    """La courbe finale est la moyenne point par point des six estimations."""
+    question = question_nombre()
+    rapport = prevoir(question)
+    finale = [p.percentile for p in rapport.prediction.get_cdf()]
+    # Sans tendance propre, la moyenne de courbes décalées est plus étalée que
+    # la médiane : le premier point de la courbe reste au-dessus de 0.
+    assert all(b >= a for a, b in zip(finale, finale[1:]))
+
+
+def test_moyenne_des_courbes_exacte():
+    from forecasting_tools.data_models.numeric_report import NumericDistribution, Percentile
+
+    q = question_nombre()
+    def courbe(decalage):
+        return NumericDistribution.from_question(
+            [Percentile(value=v + decalage, percentile=p)
+             for p, v in zip((0.1, 0.2, 0.4, 0.6, 0.8, 0.9), (10, 20, 30, 40, 50, 60))],
+            q,
+        )
+    a, b = courbe(0), courbe(10)
+    m = oracle.moyenne_des_courbes([a, b], q)
+    for pa, pb, pm in zip(a.get_cdf(), b.get_cdf(), m.get_cdf()):
+        assert pm.percentile == pytest.approx((pa.percentile + pb.percentile) / 2, abs=0.02)

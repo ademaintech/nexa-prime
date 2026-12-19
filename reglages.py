@@ -136,3 +136,8 @@ RESERVE_ECO_OPENROUTER = 0.15
 ESTIMATIONS_ECO = 3
 # Sous ce reste, chez un fournisseur, le bilan de chaque réveil prévient.
 ALERTE_DOLLARS = 5.0
+
+# Combinaison des estimations pour les nombres et les dates : « moyenne » des
+# courbes (mélange) ou « mediane » (modèle officiel). Le journal garde chaque
+# estimation : les deux se comparent après coup (rejouer.py).
+AGREGATION_NUMERIQUE = "moyenne"

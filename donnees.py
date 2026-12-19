@@ -422,9 +422,13 @@ def resume_polymarket(donnees: dict) -> str:
     marches.sort(key=lambda m: -m[0])
     return (
         "### Polymarket markets found by keyword search\n"
-        "Use a price only if the market asks the same thing with the same deadline "
-        "and threshold; otherwise say how it differs. Thin markets (low volume) "
-        "are unreliable.\n" + "\n".join(t for _, t in marches[:MAX_MARCHES])
+        "First form your own estimate from the evidence. Then classify each market: "
+        "EQUIVALENT (same event, same direction, same threshold, same deadline and "
+        "time zone, same resolution source), NEIGHBOUR (related but differs in one of "
+        "these) or UNRELATED. Only an EQUIVALENT market with large volume is a strong "
+        "anchor: then stay close to its price unless you have specific evidence it "
+        "is wrong. A NEIGHBOUR only bounds or informs your estimate (e.g. a longer "
+        "deadline gives an upper bound). Thin markets are unreliable.\n" + "\n".join(t for _, t in marches[:MAX_MARCHES])
     )
 
 

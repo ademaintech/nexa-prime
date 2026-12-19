@@ -143,6 +143,15 @@ def ecrire_le_bilan(
             lignes.append(f"  ({len(resultat.errors)} estimation(s) écartée(s))")
     if questions:
         lignes += compteurs.PAR_MODELE.en_clair()
+    if mode == "tournoi":
+        try:
+            import rejouer
+
+            simulation = rejouer.comparer(journal.lire(journal.chemin_public()))
+            if not simulation.startswith("Aucune"):
+                lignes += ["", "Simulation du score (questions tranchées) :", simulation]
+        except Exception as erreur:  # noqa: BLE001
+            lignes.append(f"(Simulation du score indisponible : {type(erreur).__name__})")
     lignes += ["", budget.en_clair()]
     for nom, avant in budget.directs.items():
         pendant = compteurs.COMPTEUR_DIRECT.depense.get(nom, avant) - avant
