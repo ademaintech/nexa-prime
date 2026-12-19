@@ -94,6 +94,10 @@ class ClientSuivi(MetaculusClient):
             raise
         if fiche:
             fiche.depot = "ok"
+            # La valeur acceptée est gardée tout de suite : si le commentaire
+            # échoue ensuite, la bibliothèque ne rend pas le rapport.
+            if len(args) >= 2:
+                fiche.deposee = args[1]
         return resultat
 
     def post_binary_question_prediction(self, *args, **kwargs):
@@ -307,7 +311,7 @@ class Oracle(FallTemplateBot2026):
 
     async def _run_individual_question(self, question):
         # Pour le journal : chaque appel est compté à la question en cours.
-        jeton = journal.question_courante.set(question.page_url)
+        jeton = journal.question_courante.set(journal.cle(question))
         try:
             return await super()._run_individual_question(question)
         finally:
@@ -329,7 +333,7 @@ class Oracle(FallTemplateBot2026):
         finally:
             _previsionniste.reset(jeton)
         journal.CARNET.noter_reponse(
-            question.page_url,
+            journal.cle(question),
             reglages.PREVISIONNISTES[indice],
             journal.en_texte(
                 prevision.prediction_value, isinstance(question, DateQuestion)

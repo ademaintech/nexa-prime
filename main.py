@@ -31,7 +31,7 @@ from forecasting_tools import (
 import journal
 import reglages
 import budget as compteurs
-from budget import Budget, CompteurIllisible, lire_le_budget
+from budget import Budget, CompteurIllisible, fournisseurs_utilises, lire_le_budget
 from oracle import Oracle
 
 MODES = ("essai", "repetition", "tournoi")
@@ -117,12 +117,13 @@ def ecrire_le_bilan(
     resultats: list,
     problemes: list[str],
     budget: Budget,
+    apres: Budget | None = None,
 ) -> str:
-    publie = mode != "essai"
+    publiees = mode != "essai" and any(isinstance(r, ForecastReport) for r in resultats)
     lignes = [f"# L'Oracle, mode {mode}", ""]
     lignes.append(
         "Les prévisions ont été publiées sur Metaculus."
-        if publie
+        if publiees
         else "Rien n'a été publié."
     )
     lignes += [f"- ⚠️ {probleme}" for probleme in problemes]
@@ -156,6 +157,8 @@ def ecrire_le_bilan(
     for nom, avant in budget.directs.items():
         pendant = compteurs.COMPTEUR_DIRECT.depense.get(nom, avant) - avant
         lignes.append(f"Dépensé pendant ce réveil chez {nom} : {pendant:.2f} $.")
+    if apres is not None and questions:
+        lignes.append(rapprocher_openrouter(budget, apres))
     if budget.reste_cle is None:
         lignes.append(
             "⚠️ Ta clé OpenRouter n'a pas de limite de crédit. Ajoute-la : c'est la "
@@ -163,6 +166,28 @@ def ecrire_le_bilan(
         )
     texte = "\n".join(lignes) + "\n"
     resumer(texte)
+    return texte
+
+
+def rapprocher_openrouter(avant: Budget, apres: Budget) -> str:
+    """Compare le compteur réel d'OpenRouter à notre estimation, pour ce réveil.
+
+    Le compteur d'OpenRouter peut avoir un peu de retard : un petit écart
+    isolé n'est pas grave, un écart qui revient à chaque réveil l'est.
+    """
+    reel = apres.depense - avant.depense
+    estime = sum(
+        ligne[4]
+        for modele, ligne in compteurs.PAR_MODELE.lignes.items()
+        if modele.startswith("openrouter/")
+    )
+    ecart = reel - estime
+    texte = (
+        f"OpenRouter pendant ce réveil : {reel:.2f} $ au compteur réel, "
+        f"{estime:.2f} $ estimés (écart {ecart:+.2f} $)."
+    )
+    if estime > 0 and abs(ecart) > max(0.10, 0.25 * estime):
+        texte += " ⚠️ Écart notable : le compteur réel fait foi pour le plafond."
     return texte
 
 
@@ -215,6 +240,12 @@ def lancer(mode: str, max_questions: int | None = None) -> int:
         return 1
 
     en_tournoi = mode == "tournoi"
+    reprises: list[str] = []
+    if en_tournoi:
+        # Gratuit (aucun appel d'IA) : à faire même quand le budget est épuisé.
+        from oracle import ClientSuivi
+
+        reprises = reposter_les_commentaires(ClientSuivi())
     try:
         budget = lire_le_budget()
     except CompteurIllisible as erreur:
@@ -226,6 +257,8 @@ def lancer(mode: str, max_questions: int | None = None) -> int:
         resumer(texte)
         return 1
     if budget.mode == "arret":
+        for probleme in reprises:
+            print(f"⚠️ {probleme}")
         signaler_le_plafond(budget)
         # En tournoi, c'est tournoi.yaml qui prévient, une seule fois.
         return 0 if en_tournoi else 1
@@ -241,8 +274,7 @@ def lancer(mode: str, max_questions: int | None = None) -> int:
     trouvees, problemes = charger_les_questions(
         bot.metaculus_client, tournois_vises(mode)
     )
-    if en_tournoi:
-        problemes += reposter_les_commentaires(bot.metaculus_client)
+    problemes += reprises
     questions = trier_les_questions(
         trouvees,
         sauter_deja_faites=en_tournoi,
@@ -265,7 +297,13 @@ def lancer(mode: str, max_questions: int | None = None) -> int:
     if not en_tournoi:
         enregistrer_les_rapports(resultats)
     tenir_le_journal(mode, questions, resultats, bot.metaculus_client)
-    print(ecrire_le_bilan(mode, questions, resultats, problemes, budget))
+    apres = None
+    if questions and "openrouter" in fournisseurs_utilises():
+        try:
+            apres = lire_le_budget()
+        except CompteurIllisible:
+            problemes.append("Compteur OpenRouter illisible en fin de réveil")
+    print(ecrire_le_bilan(mode, questions, resultats, problemes, budget, apres))
 
     tout_va_bien = all(isinstance(r, ForecastReport) for r in resultats)
     return 0 if tout_va_bien and not problemes else 1

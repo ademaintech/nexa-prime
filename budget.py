@@ -143,9 +143,20 @@ def _recherches(usage: object) -> int:
     return getattr(outils, "web_search_requests", 0) or 0
 
 
+def _cout_annonce(usage: object) -> float | None:
+    """Coût facturé, quand OpenRouter le renvoie avec la réponse (usage.cost)."""
+    cout = usage.get("cost") if isinstance(usage, dict) else getattr(usage, "cost", None)
+    if isinstance(cout, bool) or not isinstance(cout, (int, float)):
+        return None
+    return float(cout) if math.isfinite(cout) and cout >= 0 else None
+
+
 def cout_d_un_appel(modele: str, reponse: object) -> float:
-    """Jetons x prix de reglages.py, plus les recherches web."""
+    """Le coût facturé si OpenRouter le donne, sinon jetons x prix + recherches."""
     usage = getattr(reponse, "usage", None)
+    annonce = _cout_annonce(usage)
+    if annonce is not None:
+        return annonce
     entree, sortie = reglages.PRIX.get(modele, (0.0, 0.0))
     lus = getattr(usage, "prompt_tokens", 0) or 0
     ecrits = getattr(usage, "completion_tokens", 0) or 0

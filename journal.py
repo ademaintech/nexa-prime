@@ -9,6 +9,8 @@ Il sert à améliorer le bot après coup. Deux fichiers :
   que leur question est ouverte. Le règlement interdit de regarder les
   prévisions du bot sur des questions ouvertes pour le retoucher ; le dépôt est
   public. Elles passent dans journal.csv dès que la question est fermée.
+  Le fichier est chiffré (clé tirée du jeton Metaculus, déjà secret) : même
+  si quelqu'un récupérait le cache, il ne lirait rien.
 
 Les essais et répétitions (zone d'entraînement) vont directement dans journal.csv.
 """
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import contextvars
 import csv
+import io
 import json
 import logging
 import os
@@ -33,6 +36,13 @@ logger = logging.getLogger(__name__)
 question_courante: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "question_courante", default=None
 )
+
+
+def cle(question) -> str:
+    """Une question = une fiche. Les sous-questions d'un groupe partagent la
+    même page : on les distingue par leur identifiant."""
+    numero = getattr(question, "id_of_question", None)
+    return f"{question.page_url}#{numero}" if numero is not None else question.page_url
 
 
 def nom_court(modele: str) -> str:
@@ -53,7 +63,7 @@ COLONNES = (
     # Pour rejouer le score après coup : chaque estimation complète, la
     # prévision finale complète, la compétition, la version du code, et si le
     # dépôt et le commentaire ont bien été acceptés par Metaculus.
-    + ["tournoi", "version", "estimations", "courbe", "depot", "commentaire", "question"]
+    + ["tournoi", "version", "estimations", "courbe", "depot", "commentaire", "question_json"]
     # Privé (attente.csv seulement) : de quoi reposter un commentaire refusé.
     + ["post", "a_reposter"]
 )
@@ -154,6 +164,7 @@ class Fiche:
     commentaire: str = ""
     post: str = ""
     a_reposter: str = ""
+    deposee: object = None  # la valeur acceptée par Metaculus
 
 
 @dataclass
@@ -190,18 +201,28 @@ def ligne(mode: str, question, rapport) -> dict[str, str]:
     """Une ligne du journal pour une question traitée."""
     from forecasting_tools import DateQuestion, ForecastReport
 
-    fiche = CARNET.fiches.get(question.page_url, Fiche())
+    fiche = CARNET.fiches.get(cle(question), Fiche())
     est_une_date = isinstance(question, DateQuestion)
     if isinstance(rapport, ForecastReport):
         prevision = en_texte(rapport.prediction, est_une_date)
         if getattr(rapport.prediction, "declared_percentiles", None):
             # La courbe finale a 201 points : on garde les 6 percentiles lisibles.
             prevision = finale_lisible(rapport)
+    elif fiche.depot == "ok" and fiche.deposee is not None:
+        # Prévision acceptée, commentaire refusé : la prévision compte, on la garde.
+        deposee = fiche.deposee
+        prevision = (
+            en_texte(deposee) if isinstance(deposee, (int, float))
+            else "déposée (voir courbe)"
+        )
     else:
         prevision = f"échec ({type(rapport).__name__})"
-    courbe = (
-        courbe_finale(rapport.prediction) if isinstance(rapport, ForecastReport) else None
-    )
+    if isinstance(rapport, ForecastReport):
+        courbe = courbe_finale(rapport.prediction)
+    elif fiche.depot == "ok" and fiche.deposee is not None:
+        courbe = fiche.deposee
+    else:
+        courbe = None
     couts = fiche.couts
     par_ia = {
         nom_court(m): couts.get(m, 0.0) for m in reglages.PREVISIONNISTES
@@ -228,7 +249,7 @@ def ligne(mode: str, question, rapport) -> dict[str, str]:
         "courbe": json.dumps(courbe) if courbe is not None else "",
         "depot": fiche.depot,
         "commentaire": fiche.commentaire,
-        "question": question_en_donnees(question),
+        "question_json": question_en_donnees(question),
         "post": fiche.post,
         "a_reposter": fiche.a_reposter,
     }
@@ -249,21 +270,62 @@ def chemin_attente() -> Path:
     return Path(os.getenv("ORACLE_ATTENTE", "attente/attente.csv"))
 
 
+def _cle_attente() -> bytes | None:
+    """Clé de chiffrement du cache des prévisions en attente.
+
+    Dérivée du jeton Metaculus (déjà secret dans GitHub) : rien de nouveau à
+    garder. Sans jeton (tests, poste local), le fichier reste en clair.
+    """
+    secret = os.getenv("ORACLE_CLE") or os.getenv("METACULUS_TOKEN")
+    if not secret:
+        return None
+    import base64
+    import hashlib
+
+    brut = hashlib.sha256(("nexa-prime/attente/" + secret).encode()).digest()
+    return base64.urlsafe_b64encode(brut)
+
+
+def _chiffre(chemin: Path) -> bool:
+    return chemin.resolve() == chemin_attente().resolve() and _cle_attente() is not None
+
+
+def _lire_texte(chemin: Path) -> str:
+    brut = chemin.read_bytes()
+    if _chiffre(chemin) and not brut.lstrip().startswith(COLONNES[0].encode()):
+        from cryptography.fernet import Fernet
+
+        return Fernet(_cle_attente()).decrypt(brut).decode("utf-8")
+    # Ancien fichier en clair : relu tel quel, il sera chiffré à la prochaine écriture.
+    return brut.decode("utf-8")
+
+
 def lire(chemin: Path) -> list[dict[str, str]]:
     if not chemin.exists():
         return []
-    with chemin.open(encoding="utf-8", newline="") as fichier:
-        return [dict(r) for r in csv.DictReader(fichier)]
+    texte = _lire_texte(chemin)
+    return [dict(r) for r in csv.DictReader(io.StringIO(texte, newline=""))]
 
 
 def ecrire(chemin: Path, lignes: list[dict[str, str]]) -> None:
     chemin.parent.mkdir(parents=True, exist_ok=True)
     provisoire = chemin.with_suffix(".tmp")
-    with provisoire.open("w", encoding="utf-8", newline="") as fichier:
-        ecrivain = csv.DictWriter(fichier, fieldnames=COLONNES, extrasaction="ignore")
-        ecrivain.writeheader()
-        for r in lignes:
-            ecrivain.writerow({c: r.get(c, "") for c in COLONNES})
+    tampon = io.StringIO(newline="")
+    # Les colonnes inconnues (écrites par une version plus récente) sont
+    # gardées : une ancienne version ne doit jamais effacer de données.
+    colonnes = list(COLONNES)
+    for r in lignes:
+        colonnes += [c for c in r if c and c not in colonnes]
+    ecrivain = csv.DictWriter(tampon, fieldnames=colonnes, extrasaction="ignore")
+    ecrivain.writeheader()
+    for r in lignes:
+        ecrivain.writerow({c: r.get(c, "") or "" for c in colonnes})
+    donnees = tampon.getvalue().encode("utf-8")
+    if _chiffre(chemin):
+        from cryptography.fernet import Fernet
+
+        donnees = Fernet(_cle_attente()).encrypt(donnees)
+    provisoire.write_bytes(donnees)
     provisoire.replace(chemin)
 
 
