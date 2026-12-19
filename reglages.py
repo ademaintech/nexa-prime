@@ -119,3 +119,11 @@ ZONE_ENTRAINEMENT = "bot-testing-area"
 # ferment le plus tôt passent d'abord, le reste attend le réveil suivant.
 MAX_QUESTIONS_ESSAI = 6
 MAX_QUESTIONS_TOURNOI = 8
+
+# Données chiffrées ajoutées à la recherche (donnees.py) : cours et volatilité,
+# séries économiques officielles, cotes Polymarket. Sans clé, sans compte.
+DONNEES_CHIFFREES = True
+
+# Cotes des marchés de prédiction (données et recherche). Coupé seulement au
+# banc en direct, qui note le bot contre ces mêmes cotes.
+COTES_DES_MARCHES = True
