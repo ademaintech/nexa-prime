@@ -69,7 +69,7 @@ def test_calcul_direct_des_cours():
     fin = s.dates[-1] + timedelta(days=14)
     texte = donnees.resume_des_cours(s, fin)
     assert "10 trading sessions left" in texte
-    assert "Close on" in texte and "Highest intraday high" in texte
+    assert "Close on" in texte and "Highest intraday high of the coming sessions" in texte
     # Médiane proche du dernier cours (pas de tendance), p95 au-dessus, p5 en dessous.
     ligne = next(l for l in texte.splitlines() if l.startswith("- Close"))
     valeurs = [float(v.split()[1].replace(",", "")) for v in ligne.split(": ")[1].split(", ")]

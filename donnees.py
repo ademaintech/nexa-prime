@@ -40,6 +40,7 @@ ENTETES = {"User-Agent": "Mozilla/5.0 (forecasting research bot)"}
 MAX_SYMBOLES = 3
 MAX_SERIES = 3
 MAX_MARCHES = 6
+VOLUME_MIN_MARCHE = 5000
 
 CONSIGNE_PLAN = """You help a forecaster gather hard data. Read the question and answer with JSON only:
 {{"symbols": [...], "pairs": [...], "fred_series": [...], "start_date": "", "target_date": "", "market_search": "..."}}
@@ -242,20 +243,22 @@ def resume_des_cours(serie: Serie, fin: date | None, debut: date | None = None) 
         bas.append(dernier * math.exp(k * math.log(min(serie.bas[i + 1 : i + h + 1]) / c[i])))
     deja = ""
     if debut and debut <= jour:
-        # Fenêtre déjà commencée : le plus haut et le plus bas déjà atteints comptent.
+        # Déjà atteints depuis le début de la période : donnés à part, le modèle
+        # les combine seulement si la question porte sur le plus haut ou le plus bas.
         h_deja = [x for d, x in zip(serie.dates, serie.haut) if d > debut]
         b_deja = [x for d, x in zip(serie.dates, serie.bas) if d > debut]
         if h_deja:
-            hauts = [max(x, max(h_deja)) for x in hauts]
-            bas = [min(x, min(b_deja)) for x in bas]
-            deja = f" Since {debut:%Y-%m-%d}: high {max(h_deja):,.4g}, low {min(b_deja):,.4g}."
+            deja = (
+                f" Already reached since {debut:%Y-%m-%d}: high {max(h_deja):,.4g}, "
+                f"low {min(b_deja):,.4g}."
+            )
     lignes.append(
         f"Direct calculation for {fin:%Y-%m-%d}: {h} trading sessions left (exchange "
         f"holidays counted), from every historical {h}-session window over 2 years, "
         f"rescaled to recent volatility (x{k:.2f}), no drift.{deja}\n"
         f"- Close on {fin:%Y-%m-%d}: {_texte_quantiles(quantiles(finales))}\n"
-        f"- Highest intraday high until then: {_texte_quantiles(quantiles(hauts))}\n"
-        f"- Lowest intraday low until then: {_texte_quantiles(quantiles(bas))}"
+        f"- Highest intraday high of the coming sessions: {_texte_quantiles(quantiles(hauts))}\n"
+        f"- Lowest intraday low of the coming sessions: {_texte_quantiles(quantiles(bas))}"
     )
     return "\n".join(lignes)
 
@@ -355,7 +358,11 @@ def resume_fred(serie: str, texte_csv: str, fin: date | None = None) -> str:
         else:
             n = int((fin - dernier_jour).days // pas)
             historique = [v for _, v in valeurs[-(int(3650 // pas) + 1):]]
-        variations = [historique[i + n] - historique[i] for i in range(len(historique) - n)] if n >= 1 else []
+        # Horizon trop long pour l'historique : pas de calcul plutôt qu'un faux.
+        variations = (
+            [historique[i + n] - historique[i] for i in range(len(historique) - n)]
+            if 1 <= n <= len(historique) // 4 else []
+        )
         if len(variations) >= 20:
             niveaux = [dernier + v for v in variations]
             lignes.append(
@@ -402,6 +409,8 @@ def resume_polymarket(donnees: dict) -> str:
             if not issues or len(issues) != len(prix):
                 continue
             volume = float(marche.get("volumeNum") or marche.get("volume") or 0)
+            if volume < VOLUME_MIN_MARCHE:
+                continue  # quelques centaines de dollars : la cote ne veut rien dire
             cotes = ", ".join(f"{i} {_pct(float(p))}" for i, p in zip(issues, prix))
             fin = (marche.get("endDate") or "")[:10]
             marches.append(
