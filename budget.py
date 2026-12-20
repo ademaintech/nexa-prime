@@ -199,7 +199,13 @@ class Budget:
     def previsionniste_eco(self) -> int | None:
         """Indice du prévisionniste payé hors OpenRouter qui a encore de quoi
         travailler, pour le mode économique ; None s'il n'y en a pas."""
-        for i, modele in enumerate(reglages.PREVISIONNISTES):
+        # GPT d'abord (son budget OpenAI est le moins entamé), puis Claude s'il
+        # passe en direct par la clé Anthropic.
+        ordre = sorted(
+            enumerate(reglages.PREVISIONNISTES),
+            key=lambda paire: fournisseur(paire[1]) != "openai",
+        )
+        for i, modele in ordre:
             nom = fournisseur(modele)
             if nom in self.directs and self.reste_direct(nom) >= reglages.RESERVE_PAR_QUESTION:
                 return i
