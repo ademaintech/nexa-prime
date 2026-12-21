@@ -50,6 +50,8 @@ def fournisseurs_utilises() -> set[str]:
         reglages.CHERCHEUR,
         reglages.ASSISTANT,
     ]
+    if reglages.CHERCHEUR_PERPLEXITY:
+        modeles.append(reglages.CHERCHEUR_PERPLEXITY)
     return {fournisseur(m) for m in modeles}
 
 

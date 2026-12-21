@@ -65,6 +65,14 @@ else:
     CHERCHEUR = "openrouter/anthropic/claude-haiku-5.5:online"
     RECHERCHE_WEB = {"extra_body": {"plugins": [{"id": "web", "engine": "native"}]}}
 
+# Troisième recherche, par un autre moteur : Perplexity Sonar, par OpenRouter.
+# Son index diffère de celui d'Anthropic, il peut donc trouver d'autres sources.
+# C'est un complément : s'il échoue, le bot continue avec les deux autres.
+# Mettre None pour s'en passer.
+CHERCHEUR_PERPLEXITY = "openrouter/perplexity/sonar"
+# Longueur maximale de sa réponse, relue ensuite par chaque prévisionniste.
+MAX_JETONS_PERPLEXITY = 3_000
+
 # Prix d'une recherche web d'Anthropic, en dollars (10 $ les 1 000).
 PRIX_RECHERCHE_WEB = 0.01
 
@@ -88,6 +96,9 @@ PRIX = {
     "openrouter/anthropic/claude-sonnet-5.5": (2.00, 10.00),
     "openrouter/anthropic/claude-haiku-5.5:online": (0.10, 0.50),
     "openrouter/anthropic/claude-haiku-5.5": (0.10, 0.50),
+    # Relevé le 21/12/2026. Perplexity peut facturer en plus chaque requête : ce
+    # montant est compris dans le coût renvoyé par OpenRouter, que le bot utilise.
+    "openrouter/perplexity/sonar": (1.00, 1.00),
     # Banc d'essai seulement (relevé le 17/12/2026).
     "openrouter/anthropic/claude-opus-5.5": (4.00, 20.00),
 }

@@ -4,7 +4,8 @@ L'Oracle : un bot de prévision pour les tournois de bots de Metaculus.
 Il hérite du modèle officiel (FallTemplateBot2026, bibliothèque
 forecasting-tools, licence MIT) et change quatre choses :
   1. deux recherches web complémentaires au lieu d'une, avec la recherche
-     web d'Anthropic, limitée à 5 recherches par consigne ;
+     web d'Anthropic, limitée à 5 recherches par consigne, plus une
+     troisième par Perplexity ;
   2. un modèle d'IA différent pour chaque estimation ;
   3. un garde-fou qui rend toute publication impossible en mode essai ;
   4. un plafond de dépenses (budget.py).
@@ -195,9 +196,22 @@ class Oracle(FallTemplateBot2026):
             )
             for i, modele in enumerate(reglages.PREVISIONNISTES, start=1)
         }
+        perplexity = (
+            {
+                "perplexity": LlmPlafonne(
+                    model=reglages.CHERCHEUR_PERPLEXITY,
+                    timeout=120,
+                    allowed_tries=2,
+                    max_tokens=reglages.MAX_JETONS_PERPLEXITY,
+                )
+            }
+            if reglages.CHERCHEUR_PERPLEXITY
+            else {}
+        )
         return {
             "default": previsionnistes["forecaster_1"],
             **previsionnistes,
+            **perplexity,
             "researcher": LlmPlafonne(
                 model=reglages.CHERCHEUR,
                 timeout=120,
@@ -242,8 +256,9 @@ class Oracle(FallTemplateBot2026):
                 """,
         }
         async with self._concurrency_limiter:
-            chiffres, *resultats = await asyncio.gather(
+            chiffres, perplexity, *resultats = await asyncio.gather(
                 self._donnees(question),
+                self._perplexity(question),
                 *[
                     chercheur.invoke(self._consigne_recherche(question, consigne))
                     for consigne in consignes.values()
@@ -265,9 +280,35 @@ class Oracle(FallTemplateBot2026):
             # Sans aucune information fraîche, mieux vaut réessayer au prochain
             # réveil que publier une estimation à l'aveugle.
             raise RuntimeError("Les deux recherches web ont échoué") from erreurs[0]
+        if isinstance(perplexity, str) and perplexity:
+            sections.append(f"## Independent search (Perplexity)\n{perplexity}")
         if isinstance(chiffres, str) and chiffres:
             sections.append(chiffres)
         return "\n\n".join(sections)
+
+    async def _perplexity(self, question: MetaculusQuestion) -> str:
+        """Recherche en plus, par un autre moteur. Jamais bloquante."""
+        if not reglages.CHERCHEUR_PERPLEXITY:
+            return ""
+        consigne = """
+            Search the web for the facts that matter most to this question:
+            the current status or latest value, developments of the last few
+            weeks, and events scheduled before the deadline. Prefer primary
+            and official sources. Point out where sources disagree. Give
+            dates and sources.
+            """
+        if not reglages.COTES_DES_MARCHES:
+            consigne += "Do not report prediction market prices or betting odds.\n"
+        try:
+            return await self.get_llm("perplexity", "llm").invoke(
+                self._consigne_recherche(question, consigne)
+            )
+        except Exception as erreur:  # noqa: BLE001
+            logger.warning(
+                f"Recherche Perplexity en échec : {type(erreur).__name__} : "
+                f"{str(erreur)[:400]}"
+            )
+            return ""
 
     async def _donnees(self, question: MetaculusQuestion) -> str:
         if not reglages.DONNEES_CHIFFREES:

@@ -227,7 +227,9 @@ def ligne(mode: str, question, rapport) -> dict[str, str]:
     par_ia = {
         nom_court(m): couts.get(m, 0.0) for m in reglages.PREVISIONNISTES
     }
-    recherche = couts.get(reglages.CHERCHEUR, 0.0)
+    recherche = couts.get(reglages.CHERCHEUR, 0.0) + couts.get(
+        reglages.CHERCHEUR_PERPLEXITY, 0.0
+    )
     total = sum(couts.values())
     autres = total - recherche - sum(par_ia.values())
     fermeture = question.close_time.isoformat() if question.close_time else ""
