@@ -3,12 +3,16 @@ Les réglages de l'Oracle. C'est le seul fichier à modifier pour changer
 de modèle, de rythme ou de tournoi.
 """
 
+import os
+
 # Chaque modèle de cette liste fait sa propre estimation, sans voir les autres.
 # Trois fabricants différents : ils ne se trompent pas tous de la même façon.
 # GPT passe directement par la clé OpenAI, Gemini par OpenRouter.
-# Claude passe par la clé Anthropic quand CLAUDE_EN_DIRECT vaut True (il faut
-# alors le secret ANTHROPIC_API_KEY), sinon par OpenRouter.
-CLAUDE_EN_DIRECT = False
+# Claude (estimations et recherche web) passe par la clé Anthropic dès que le
+# secret est fourni (ANTHROPIC_API_KEY, ou CLAUDE_API_KEY : les workflows
+# passent l'un ou l'autre sous le nom ANTHROPIC_API_KEY), sinon par OpenRouter.
+# Sans clé, rien ne change : le bot ne s'arrête pas faute de clé Anthropic.
+CLAUDE_EN_DIRECT = bool(os.getenv("ANTHROPIC_API_KEY", "").strip())
 
 PREVISIONNISTES = [
     "anthropic/claude-sonnet-5-5"

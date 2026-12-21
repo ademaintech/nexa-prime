@@ -569,7 +569,9 @@ def test_plafond_direct_atteint_rien_n_est_depense(monde, monkeypatch, tmp_path,
     monkeypatch.setenv("GITHUB_OUTPUT", str(sortie))
     chemin = budget.chemin_du_compteur()
     chemin.parent.mkdir(parents=True)
-    chemin.write_text(json.dumps({nom: reglages.PLAFONDS_DIRECTS[nom] - 0.5}))
+    # Tous les fournisseurs directs à sec : plus personne pour le mode
+    # économique. (Si un seul l'est, l'autre peut prendre le relais.)
+    chemin.write_text(json.dumps({n: reglages.PLAFONDS_DIRECTS[n] - 0.5 for n in DIRECTS}))
     demandes = servir(monkeypatch, {})
     assert main.lancer("tournoi") == 0
     assert demandes == [] and monde.appels == []

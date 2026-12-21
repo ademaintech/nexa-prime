@@ -74,7 +74,10 @@ def test_variante_forte_demande_le_raisonnement_eleve():
     gpt = bot._llms["forecaster_2"].litellm_kwargs
     claude = bot._llms["forecaster_1"].litellm_kwargs
     assert gpt["reasoning_effort"] == "high"
-    assert claude["extra_body"]["reasoning"]["effort"] == "high"
+    if reglages.CLAUDE_EN_DIRECT:
+        assert claude["reasoning_effort"] == "high"
+    else:
+        assert claude["extra_body"]["reasoning"]["effort"] == "high"
     actuel = banc.creer_le_bot("actuel")._llms["forecaster_2"].litellm_kwargs
     assert "reasoning_effort" not in actuel
 
