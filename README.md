@@ -5,13 +5,14 @@ Un bot qui répond seul aux questions des tournois de bots de Metaculus.
 Pour chaque nouvelle question, il :
 
 1. fait deux recherches web (5 recherches au plus chacune) : l'actualité, puis
-   l'historique et les attentes ;
+   l'historique et les attentes. Perplexity (via OpenRouter) en fait une troisième,
+   en complément : si elle échoue, le bot continue sans elle ;
 2. demande une estimation à trois modèles d'IA différents, qui ne se voient pas :
    Claude (clé Anthropic), GPT (clé OpenAI) et Gemini (via OpenRouter) ;
 3. combine les trois estimations ;
 4. publie la prévision et son explication, uniquement s'il en a le droit.
 
-Si deux modèles sur trois échouent, ou si les deux recherches échouent, il ne
+Si deux modèles sur trois échouent, ou si les deux recherches principales échouent, il ne
 publie rien et réessaie au réveil suivant tant que la question est ouverte.
 
 ## Les trois modes

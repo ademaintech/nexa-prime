@@ -105,6 +105,8 @@ class FauxMonde:
     def _texte(self, modele, consigne):
         if modele == reglages.CHERCHEUR:
             return "Some news, 2026-12-01."
+        if modele == reglages.CHERCHEUR_PERPLEXITY:
+            return "Perplexity facts."
         if "convert text into structured data" in consigne:
             texte = re.search(r"START TEXT(.*)END TEXT", consigne, re.S).group(1)
             return texte[texte.index("JSON:") + 5 : texte.rindex("<><>")].strip(" <>\n")
@@ -319,7 +321,12 @@ def test_le_cout_est_estime(monde):
 
 
 def test_chaque_modele_a_un_prix():
-    modeles = {*reglages.PREVISIONNISTES, reglages.CHERCHEUR, reglages.ASSISTANT}
+    modeles = {
+        *reglages.PREVISIONNISTES,
+        reglages.CHERCHEUR,
+        reglages.CHERCHEUR_PERPLEXITY,
+        reglages.ASSISTANT,
+    }
     assert modeles <= set(reglages.PRIX)
 
 
@@ -461,8 +468,12 @@ def test_appels_bloques_des_que_la_limite_est_depassee(monde, monkeypatch):
     servir(monkeypatch, {reglages.ZONE_ENTRAINEMENT: [question_binaire()]})
     assert main.lancer("repetition") == 1
     modeles = {m for m, _ in monde.appels}
-    # Rien après les deux recherches, sauf au plus le court résumé qui les suit.
-    assert modeles <= {reglages.CHERCHEUR, reglages.ASSISTANT}
+    # Rien après les recherches, sauf au plus le court résumé qui les suit.
+    assert modeles <= {
+        reglages.CHERCHEUR,
+        reglages.CHERCHEUR_PERPLEXITY,
+        reglages.ASSISTANT,
+    }
     assert not modeles & set(reglages.PREVISIONNISTES)
     assert monde.envois == []
 
