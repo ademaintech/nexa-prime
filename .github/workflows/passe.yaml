@@ -1,0 +1,43 @@
+name: Banc sur questions passées
+
+# Rejoue le bot sur des questions déjà RÉSOLUES, avec une recherche limitée aux
+# informations parues avant l'ouverture de la question. Rien n'est publié.
+# Se lance quand banc/passe.json change sur une branche de travail.
+on:
+  push:
+    branches: ["claude/**"]
+    paths: ["banc/passe.json"]
+
+permissions:
+  contents: write
+
+# Groupe à part : ne bloque ni n'annule jamais un réveil du tournoi.
+concurrency:
+  group: banc-passe
+  cancel-in-progress: false
+
+jobs:
+  relever:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.13.1"
+      - run: uv sync --python 3.11
+      - name: Branche des résultats
+        run: |
+          git fetch --depth 1 origin banc:refs/remotes/origin/banc
+          git worktree add -B banc banc-donnees origin/banc
+      - name: Relever
+        run: uv run python banc_passe_relever.py
+        env:
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+      - name: Garder
+        run: |
+          cd banc-donnees
+          git add -A .
+          git diff --cached --quiet && exit 0
+          git -c user.name="Nexa Prime" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Banc passé : questions résolues"
+          git push origin HEAD
