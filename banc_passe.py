@@ -50,7 +50,7 @@ CLASSES = {c.__name__: c for c in (BinaryQuestion, MultipleChoiceQuestion, Numer
 UA = {"User-Agent": "Mozilla/5.0 (forecasting research bot)"}
 quand: contextvars.ContextVar[datetime] = contextvars.ContextVar("quand")
 marques: contextvars.ContextVar[dict] = contextvars.ContextVar("marques")
-RESEAU = asyncio.Semaphore(4)
+RESEAU = asyncio.Semaphore(8)
 
 
 def questions() -> list:
@@ -84,6 +84,19 @@ async def lire(client, url, **params):
     return None
 
 
+def date_sure(date: datetime, fin: datetime) -> bool:
+    """Un titre n'est gardé que s'il est paru la veille au plus tard, et si sa
+    date reste antérieure en inversant jour et mois : certains sites datent
+    « 10/12 » un article du 10 décembre, que Google classe au 12 octobre."""
+    if date.date() >= fin.date():
+        return False
+    try:
+        inverse = date.replace(month=date.day, day=date.month)
+    except ValueError:
+        return True
+    return inverse.date() < fin.date() or inverse > datetime.now(timezone.utc)
+
+
 async def presse(client, recherche: str, fin: datetime) -> list[tuple[datetime, str]]:
     trouves = []
     for jours in (14, 120):
@@ -98,7 +111,7 @@ async def presse(client, recherche: str, fin: datetime) -> list[tuple[datetime, 
                 date = parsedate_to_datetime(item.findtext("pubDate"))
             except (TypeError, ValueError):
                 continue
-            if date < fin:  # contrôle de chaque titre, pas seulement du filtre
+            if date_sure(date, fin):  # contrôle de chaque titre, pas seulement du filtre
                 trouves.append((date, html.unescape(item.findtext("title") or "")))
         if len(trouves) >= 25:
             break
@@ -179,7 +192,8 @@ async def polymarket_date(client, recherche):
     sortie = []
     marches = [m for e in evenements.values() for m in e.get("markets") or []]
     marches.sort(key=lambda m: -float(m.get("volumeNum") or m.get("volume") or 0))
-    for m in marches[:60]:
+    essais = 0
+    for m in marches[:200]:
         try:
             debut = datetime.fromisoformat((m.get("startDate") or m["createdAt"]).replace("Z", "+00:00"))
             fin = datetime.fromisoformat(m["endDate"].replace("Z", "+00:00"))
@@ -190,10 +204,17 @@ async def polymarket_date(client, recherche):
             issue = donnees._liste(m.get("outcomes"))[0]
         except Exception:  # noqa: BLE001
             continue
-        h = await client.get("https://clob.polymarket.com/prices-history",
-                             params={"market": jeton, "startTs": int(t.timestamp()) - 3 * 86400,
-                                     "endTs": int(t.timestamp()), "fidelity": 720})
-        points = [p for p in (h.json().get("history") or []) if p["t"] < t.timestamp()] if h.status_code == 200 else []
+        essais += 1
+        if essais > 15:
+            break
+        points = []
+        for plage in ({"startTs": int(t.timestamp()) - 3 * 86400, "endTs": int(t.timestamp())}, {"interval": "max"}):
+            h = await client.get("https://clob.polymarket.com/prices-history",
+                                 params={"market": jeton, "fidelity": 720, **plage})
+            if h.status_code == 200:
+                points = [p for p in (h.json().get("history") or []) if p["t"] < t.timestamp()]
+            if points:
+                break
         if not points:
             continue
         # Pas de volume : celui d'aujourd'hui compte des échanges postérieurs.
@@ -201,6 +222,7 @@ async def polymarket_date(client, recherche):
         if len(sortie) >= donnees.MAX_MARCHES:
             break
     marques.get()["polymarket"] = sortie
+    print(f"polymarket « {recherche} » : {len(evenements)} évènements, {len(marches)} marchés, {essais} essayés, {len(sortie)} gardés")
     if not sortie:
         return ""
     entete = donnees.resume_polymarket({"events": [{"markets": [{
@@ -239,9 +261,11 @@ class OracleDate(Oracle):
 
 async def dossier(bot, client, q) -> None:
     chemin = DOSSIER / "recherche" / f"{q.id_of_question}.json"
-    if chemin.exists():
-        return
     fin = q.open_time
+    if chemin.exists():
+        dates = [datetime.fromisoformat(t.split(" ", 1)[0]) for t in json.loads(chemin.read_text(encoding="utf-8"))["titres"]]
+        if all(date_sure(d, fin) or d.date() == fin.date() for d in dates):
+            return
     quand.set(fin), marques.set({}), banc._date_simulee.set(fin)
     assistant = LlmPlafonne(model=reglages.ASSISTANT, timeout=180, allowed_tries=3, max_tokens=6000)
     plan = donnees._premier_json(await assistant.invoke(PLAN.format(
@@ -288,7 +312,7 @@ async def dossier(bot, client, q) -> None:
 async def chercher(qs):
     bot = OracleDate(publier=False, metaculus_client=ClientLectureSeule())
     async with httpx.AsyncClient(timeout=40, headers=UA, follow_redirects=True) as client:
-        limite = asyncio.Semaphore(5)
+        limite = asyncio.Semaphore(8)
 
         async def une(q):
             async with limite:
@@ -340,10 +364,12 @@ if __name__ == "__main__":
     avant = dict(budget.directs)
     compteurs.COMPTEUR_DIRECT.depense = dict(budget.directs)
     try:
-        with MonetaryCostManager(a.plafond):
+        # Ce compteur-là compte chaque appel deux fois ; depense() suit le vrai coût.
+        with MonetaryCostManager(2 * a.plafond):
             asyncio.run(chercher(questions()[:a.nombre]) if a.etape == "chercher" else estimer(questions()[:a.nombre], a.plafond))
     finally:
         print("\n".join(compteurs.PAR_MODELE.en_clair()))
+        print(lire_le_budget().en_clair())
         print(f"TOTAL de ce lancement : {depense():.3f} $")
         with (DOSSIER / "depenses.jsonl").open("a") as f:
             f.write(json.dumps({"etape": a.etape, "total": depense(), "directs": {
