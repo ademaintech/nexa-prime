@@ -11,33 +11,74 @@ on:
 permissions:
   contents: write
 
-# Groupe à part : ne bloque ni n'annule jamais un réveil du tournoi.
-concurrency:
-  group: banc-passe
-  cancel-in-progress: false
-
 jobs:
-  relever:
+  banc:
+    if: ${{ !contains(github.event.head_commit.message, '[compter]') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    # Groupe à part : ne bloque ni n'annule jamais un réveil du tournoi.
+    concurrency:
+      group: banc-passe
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v10.3.0
         with:
           version: "0.13.1"
       - run: uv sync --python 3.11
-      - name: Branche des résultats
+      - name: Branches des résultats et du compteur (lecture)
         run: |
-          git fetch --depth 1 origin banc:refs/remotes/origin/banc
+          git fetch --depth 1 origin banc:refs/remotes/origin/banc compteur:refs/remotes/origin/compteur
           git worktree add -B banc banc-donnees origin/banc
-      - name: Relever
-        run: uv run python banc_passe_relever.py
+          git worktree add --detach compteur origin/compteur
+      - name: Lancer
+        run: uv run python banc_passe.py $(python3 -c "import json;print(json.load(open('banc/passe.json'))['commande'])")
         env:
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
-      - name: Garder
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY || secrets.CLAUDE_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      - name: Garder les résultats
+        if: always()
         run: |
           cd banc-donnees
           git add -A .
           git diff --cached --quiet && exit 0
-          git -c user.name="Nexa Prime" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Banc passé : questions résolues"
+          git -c user.name="Nexa Prime" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Banc passé"
           git push origin HEAD
+
+  # Ajoute au compteur du bot les dépenses pas encore comptées. Très court, une
+  # seule fois à la fin (message « compter »), dans le groupe du tournoi pour ne
+  # jamais écrire la branche « compteur » en même temps qu'un réveil.
+  compter:
+    if: contains(github.event.head_commit.message, '[compter]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: oracle
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git fetch --depth 1 origin banc:refs/remotes/origin/banc compteur:refs/remotes/origin/compteur
+          git worktree add -B banc banc-donnees origin/banc
+          git worktree add -B compteur compteur origin/compteur
+          python3 - <<'P'
+          import json, pathlib
+          f = pathlib.Path("banc-donnees/passe/depenses.jsonl")
+          lignes = [json.loads(l) for l in f.read_text().splitlines()]
+          p = pathlib.Path("compteur/depenses.json")
+          c = json.loads(p.read_text())
+          for l in lignes:
+              if not l.get("compte"):
+                  for k, v in l["directs"].items():
+                      c[k] = round(c.get(k, 0) + v, 6)
+                  l["compte"] = True
+          p.write_text(json.dumps(c))
+          f.write_text("".join(json.dumps(l) + "\n" for l in lignes))
+          P
+          for d in compteur banc-donnees; do
+            ( cd "$d"
+              git -c user.name="Nexa Prime" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qam "Dépenses du banc passé" || exit 0
+              git push origin HEAD )
+          done
