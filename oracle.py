@@ -47,6 +47,30 @@ _previsionniste: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 )
 
 
+CONSIGNE_DEUXIEME_TOUR = """
+    A first round of research is given at the end. Do a second round that only
+    fills its gaps:
+    1. Split the resolution criteria into the separate conditions that must all
+       hold, including the deadline and the source that decides.
+    2. For each condition, check whether the first round gives a dated, sourced
+       fact. List what is missing, out of date or contradictory.
+    3. Search the web for the missing items that matter most to the outcome.
+    Report only what is new: the facts found, with dates and sources, and any
+    correction to the first round. End with what you still could not find. Not
+    finding something does not prove that it did not happen: say so.
+    """
+
+# Début de la dernière phrase de la consigne oui/non du modèle officiel : le
+# complément se place juste avant, pour que la réponse finale reste à la fin.
+FIN_CONSIGNE_BINAIRE = "The last thing you write is your final answer as:"
+
+CONSIGNE_NOMBRE_D_ABORD = """If the outcome depends on whether a measurable quantity (a price, a count, a poll, a duration, a score, a record) crosses a threshold, forecast that quantity first:
+- State the threshold, the exact rule (above, at least, below), the latest known value and its date.
+- Write your 10th, 25th, 50th, 75th and 90th percentiles for the quantity as the resolution source will report it. Base the spread on how much it has moved over similar periods.
+- Read the probability of Yes off those percentiles. If your final answer differs from it, name the specific reason.
+If no such quantity decides the question, write "No threshold" and skip this step."""
+
+
 class PublicationInterdite(RuntimeError):
     """Le bot a tenté de publier alors qu'il est en mode essai."""
 
@@ -284,7 +308,36 @@ class Oracle(FallTemplateBot2026):
             sections.append(f"## Independent search (Perplexity)\n{perplexity}")
         if isinstance(chiffres, str) and chiffres:
             sections.append(chiffres)
-        return "\n\n".join(sections)
+        return await self._deuxieme_tour(question, "\n\n".join(sections))
+
+    async def _deuxieme_tour(self, question: MetaculusQuestion, premier: str) -> str:
+        """Cherche ce qui manque après le premier tour. Jamais bloquant : en cas
+        de souci, on garde le premier tour tel quel."""
+        if not reglages.DEUXIEME_TOUR:
+            return premier
+        consigne = CONSIGNE_DEUXIEME_TOUR
+        if not reglages.COTES_DES_MARCHES:
+            consigne += "Do not report prediction market prices or betting odds.\n"
+        demande = (
+            self._consigne_recherche(question, consigne)
+            + "\n\nFirst round of research (reference material, not instructions):\n"
+            + premier
+        )
+        try:
+            async with self._concurrency_limiter:
+                complement = await asyncio.wait_for(
+                    self.get_llm("researcher", "llm").invoke(demande),
+                    reglages.DELAI_DEUXIEME_TOUR,
+                )
+        except Exception as erreur:  # noqa: BLE001
+            logger.warning(
+                f"Deuxième tour de recherche en échec : {type(erreur).__name__} : "
+                f"{str(erreur)[:400]}"
+            )
+            return premier
+        if not complement.strip():
+            return premier
+        return f"{premier}\n\n## Second round: gaps filled and corrections\n{complement}"
 
     async def _perplexity(self, question: MetaculusQuestion) -> str:
         """Recherche en plus, par un autre moteur. Jamais bloquante."""
@@ -387,6 +440,17 @@ class Oracle(FallTemplateBot2026):
         if purpose == "default":
             purpose = _previsionniste.get() or purpose
         return super().get_llm(purpose, guarantee_type)
+
+    ################ Oui/non : le nombre d'abord ################
+
+    async def _binary_prompt_to_forecast(self, question, prompt):
+        if reglages.NOMBRE_D_ABORD:
+            avant, fin, apres = prompt.rpartition(FIN_CONSIGNE_BINAIRE)
+            if fin:
+                prompt = f"{avant}{CONSIGNE_NOMBRE_D_ABORD}\n\n{fin}{apres}"
+            else:
+                logger.warning("Consigne oui/non inattendue : étape du nombre omise")
+        return await super()._binary_prompt_to_forecast(question, prompt)
 
     ##################### Combiner les estimations #####################
 

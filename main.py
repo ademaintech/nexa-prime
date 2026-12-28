@@ -268,6 +268,7 @@ def lancer(mode: str, max_questions: int | None = None) -> int:
         resumer(alerte)
     if budget.mode == "economique":
         reglages.ORDRE_DES_ESTIMATIONS = [budget.previsionniste_eco()] * reglages.ESTIMATIONS_ECO
+        reglages.DEUXIEME_TOUR = False
         possibles = budget.questions_possibles_eco
 
     bot = Oracle(publier=mode != "essai")
