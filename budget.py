@@ -52,6 +52,8 @@ def fournisseurs_utilises() -> set[str]:
     ]
     if reglages.CHERCHEUR_PERPLEXITY:
         modeles.append(reglages.CHERCHEUR_PERPLEXITY)
+    if reglages.CHERCHEUR_GPT:
+        modeles.append(reglages.CHERCHEUR_GPT)
     return {fournisseur(m) for m in modeles}
 
 
@@ -301,6 +303,9 @@ class LlmPlafonne(GeneralLlm):
     La bibliothèque compte les dépenses, mais ne bloque pas ces appels elle-même.
     """
 
+    # Nom dans les bilans, quand un même modèle a deux rôles.
+    nom_au_bilan: str | None = None
+
     async def _call_litellm(self, prompt):
         MonetaryCostManager.raise_error_if_limit_would_be_reached()
         nom = fournisseur(self.model)
@@ -308,7 +313,40 @@ class LlmPlafonne(GeneralLlm):
             raise PlafondFournisseurAtteint(f"Plafond {nom} atteint")
         reponse = await super()._call_litellm(prompt)
         cout = cout_d_un_appel(self.model, reponse)
-        PAR_MODELE.noter(self.model, reponse, cout)
-        journal.CARNET.noter_cout(self.model, cout)
+        PAR_MODELE.noter(self.nom_au_bilan or self.model, reponse, cout)
+        journal.CARNET.noter_cout(self.nom_au_bilan or self.model, cout)
         COMPTEUR_DIRECT.ajouter(nom, cout)
         return reponse
+
+
+class LlmRechercheGPT(LlmPlafonne):
+    """GPT avec la recherche web d'OpenAI (API « Responses »)."""
+
+    nom_au_bilan = reglages.NOM_RECHERCHE_GPT
+
+    def __init__(self, model: str, **kwargs) -> None:
+        super().__init__(model=model, responses_api=True, **kwargs)
+
+    def _normalize_response(self, raw_response, model_response):
+        """
+        La bibliothèque ne garde ni le nombre de recherches, payées à part, ni
+        les textes après le premier. On rétablit les deux.
+        """
+        reponse = super()._normalize_response(raw_response, model_response)
+        textes = [c.message.content for c in reponse.choices if c.message.content]
+        if textes:
+            reponse.choices = reponse.choices[:1]
+            reponse.choices[0].message.content = "\n\n".join(textes)
+        reponse.usage.server_tool_use = {
+            "web_search_requests": sum(map(_est_une_recherche, raw_response.output))
+        }
+        return reponse
+
+
+def _est_une_recherche(element: object) -> bool:
+    """
+    OpenAI ne dit pas si ouvrir une page déjà trouvée est facturé : on le compte
+    aussi, pour surestimer la dépense plutôt que l'inverse.
+    """
+    genre = element.get("type") if isinstance(element, dict) else getattr(element, "type", None)
+    return genre == "web_search_call"

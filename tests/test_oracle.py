@@ -93,13 +93,15 @@ class FauxMonde:
         self.statut_compteur = 200
 
     async def repondre(self, llm, consigne):
-        self.appels.append((llm.model, consigne))
-        if llm.model in self.pannes:
+        # La recherche de GPT et ses estimations passent par le même modèle.
+        nom = getattr(llm, "nom_au_bilan", None) or llm.model
+        self.appels.append((nom, consigne))
+        if nom in self.pannes:
             raise RuntimeError("panne simulée")
         return await litellm.acompletion(
             model=llm.model,
             messages=[{"role": "user", "content": consigne}],
-            mock_response=self._texte(llm.model, consigne),
+            mock_response=self._texte(nom, consigne),
         )
 
     def _texte(self, modele, consigne):
@@ -107,6 +109,8 @@ class FauxMonde:
             return "Some news, 2026-12-01."
         if modele == reglages.CHERCHEUR_PERPLEXITY:
             return "Perplexity facts."
+        if modele == reglages.NOM_RECHERCHE_GPT:
+            return "GPT facts."
         if "convert text into structured data" in consigne:
             texte = re.search(r"START TEXT(.*)END TEXT", consigne, re.S).group(1)
             return texte[texte.index("JSON:") + 5 : texte.rindex("<><>")].strip(" <>\n")
@@ -472,6 +476,7 @@ def test_appels_bloques_des_que_la_limite_est_depassee(monde, monkeypatch):
     assert modeles <= {
         reglages.CHERCHEUR,
         reglages.CHERCHEUR_PERPLEXITY,
+        reglages.NOM_RECHERCHE_GPT,
         reglages.ASSISTANT,
     }
     assert not modeles & set(reglages.PREVISIONNISTES)

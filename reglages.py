@@ -73,6 +73,27 @@ CHERCHEUR_PERPLEXITY = "openrouter/perplexity/sonar"
 # Longueur maximale de sa réponse, relue ensuite par chaque prévisionniste.
 MAX_JETONS_PERPLEXITY = 3_000
 
+# Quatrième recherche : GPT avec la recherche web d'OpenAI, payée par la clé
+# OpenAI. Au plus 3 recherches par question et peu de réflexion, pour borner le
+# coût. Un complément, comme Perplexity. None pour s'en passer.
+CHERCHEUR_GPT = "openai/gpt-6.2-sol"
+RECHERCHE_GPT = {
+    "tools": [{"type": "web_search", "search_context_size": "low"}],
+    "max_tool_calls": 3,
+    "reasoning": {"effort": "low"},
+    "max_output_tokens": 4_000,
+}
+# Nom de cette recherche dans les bilans et le journal : c'est le même modèle que
+# le prévisionniste GPT, il ne faut pas mélanger leurs coûts.
+NOM_RECHERCHE_GPT = "openai/gpt-6.2-sol (recherche web)"
+
+# Pages citées dans la question (pages.py) : le bot les ouvre lui-même et
+# l'assistant en relève les chiffres utiles. Moins d'un centime par question.
+LIRE_LES_PAGES_CITEES = True
+MAX_PAGES_CITEES = 3
+MAX_CARACTERES_PAGE = 40_000
+DELAI_PAGES = 60  # secondes par page, relevé compris
+
 # Prix d'une recherche web d'Anthropic, en dollars (10 $ les 1 000).
 PRIX_RECHERCHE_WEB = 0.01
 

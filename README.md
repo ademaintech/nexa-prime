@@ -12,6 +12,11 @@ Pour chaque nouvelle question, il :
 3. combine les trois estimations ;
 4. publie la prévision et son explication, uniquement s'il en a le droit.
 
+Deux compléments nourrissent aussi l'étape 1 : une recherche par GPT (recherche web
+d'OpenAI, 3 au plus) et la lecture directe des pages citées dans la question (3 au
+plus, `pages.py`). S'ils échouent, le bot continue sans eux. Ils se coupent dans
+`reglages.py` (`CHERCHEUR_GPT = None`, `LIRE_LES_PAGES_CITEES = False`).
+
 Si deux modèles sur trois échouent, ou si les deux recherches principales échouent, il ne
 publie rien et réessaie au réveil suivant tant que la question est ouverte.
 
