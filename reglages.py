@@ -70,12 +70,15 @@ else:
 # chercher (5 recherches web au plus en direct, donc 0,05 $ plus les jetons).
 # Complément : s'il échoue ou dépasse le délai, le bot continue sans lui. Coupé
 # en mode économique.
-DEUXIEME_TOUR = True
+# Coupé le 28/12/2026 : aucun gain visible sur 20 anciennes questions oui/non
+# (-4,5 points, erreur type 3,3), pour un coût plus élevé. True pour le rallumer.
+DEUXIEME_TOUR = False
 DELAI_DEUXIEME_TOUR = 240  # secondes, reprise comprise
 
 # Oui/non qui dépend d'un nombre (« dépassera-t-il 30 % ? ») : le modèle prévoit
 # d'abord le nombre, puis en tire la probabilité. Même appel, presque gratuit.
-NOMBRE_D_ABORD = True
+# Coupé le 28/12/2026, même test que ci-dessus. True pour le rallumer.
+NOMBRE_D_ABORD = False
 
 # Troisième recherche, par un autre moteur : Perplexity Sonar, par OpenRouter.
 # Son index diffère de celui d'Anthropic, il peut donc trouver d'autres sources.

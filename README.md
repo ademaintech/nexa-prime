@@ -6,8 +6,8 @@ Pour chaque nouvelle question, il :
 
 1. fait deux recherches web (5 recherches au plus chacune) : l'actualité, puis
    l'historique et les attentes. Perplexity (via OpenRouter) en fait une troisième,
-   en complément : si elle échoue, le bot continue sans elle. Puis un deuxième
-   tour (5 recherches au plus) cherche ce qui manque encore ;
+   en complément : si elle échoue, le bot continue sans elle. Au choix, un deuxième
+   tour (5 recherches au plus, `DEUXIEME_TOUR`, coupé) cherche ce qui manque encore ;
 2. demande une estimation à trois modèles d'IA différents, qui ne se voient pas :
    Claude (clé Anthropic), GPT (clé OpenAI) et Gemini (via OpenRouter) ;
 3. combine les trois estimations ;
