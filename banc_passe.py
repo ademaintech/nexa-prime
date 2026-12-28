@@ -74,7 +74,7 @@ async def lire(client, url, **params):
     async with RESEAU:
         for essai in range(3):
             try:
-                r = await client.get(url, params=params or None)
+                r = await client.get(url, params=params or None, timeout=20)
                 if r.status_code == 200:
                     return r
                 if r.status_code == 404:
@@ -82,6 +82,7 @@ async def lire(client, url, **params):
             except httpx.HTTPError:
                 pass
             await asyncio.sleep(3 * (essai + 1))
+    print("source muette :", url[:90])
     return None
 
 
@@ -418,8 +419,13 @@ if __name__ == "__main__":
     a.add_argument("--plafond", type=float, required=True)
     a.add_argument("--nombre", type=int, default=999)
     a.add_argument("--apres", action="store_true", help="avec les améliorations, oui/non seulement")
+    a.add_argument("--oui-non", action="store_true")
+    a.add_argument("--sauf", type=int, nargs="*", default=[])
     a = a.parse_args()
+    choix = [q for q in questions() if q.id_of_question not in a.sauf
+             and (isinstance(q, BinaryQuestion) or not a.oui_non)][:a.nombre]
     APRES = reglages.NOMBRE_D_ABORD = a.apres
+    reglages.DELAI_DEUXIEME_TOUR = 1200  # les archives répondent lentement
     reglages.DEUXIEME_TOUR = True  # ici, seulement sur archives (étape « chercher »)
     logging.basicConfig(level=logging.WARNING)
     budget = lire_le_budget()
@@ -431,7 +437,7 @@ if __name__ == "__main__":
     try:
         # Ce compteur-là compte chaque appel deux fois ; depense() suit le vrai coût.
         with MonetaryCostManager(2 * a.plafond):
-            asyncio.run(chercher(questions()[:a.nombre]) if a.etape == "chercher" else estimer(questions()[:a.nombre], a.plafond))
+            asyncio.run(chercher(choix) if a.etape == "chercher" else estimer(choix, a.plafond))
     finally:
         print("\n".join(compteurs.PAR_MODELE.en_clair()))
         print(lire_le_budget().en_clair())

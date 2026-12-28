@@ -34,6 +34,7 @@ jobs:
       - name: Lancer
         run: uv run python banc_passe.py $(python3 -c "import json;print(json.load(open('banc/passe.json'))['commande'])")
         env:
+          PYTHONUNBUFFERED: "1"
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY || secrets.CLAUDE_API_KEY }}
