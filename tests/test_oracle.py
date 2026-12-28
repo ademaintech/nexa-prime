@@ -172,6 +172,8 @@ def monde(monkeypatch, tmp_path):
     monkeypatch.setenv("ORACLE_ATTENTE", str(tmp_path / "attente" / "attente.csv"))
     for nom in ("ORACLE_ACTIF", "ORACLE_TOURNOIS", "GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
         monkeypatch.delenv(nom, raising=False)
+    # Remis à sa valeur après chaque test : le mode économique le coupe.
+    monkeypatch.setattr(reglages, "DEUXIEME_TOUR", reglages.DEUXIEME_TOUR)
     monkeypatch.chdir(tmp_path)
     return faux
 
@@ -234,7 +236,8 @@ def test_gpt_raisonne_davantage():
 def test_deux_recherches_transmises_a_chaque_modele(monde):
     prevoir(question_binaire())
     recherches = [c for m, c in monde.appels if m == reglages.CHERCHEUR]
-    assert len(recherches) == 2 and recherches[0] != recherches[1]
+    # Deux consignes au premier tour, puis une seule au deuxième.
+    assert len(recherches) == 3 and len(set(recherches)) == 3
     assert all("Resolves Yes\nif it rains." in c for c in recherches)
     for modele, consigne in monde.appels:
         if modele in reglages.PREVISIONNISTES:
