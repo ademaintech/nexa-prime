@@ -391,7 +391,7 @@ async def estimer(qs, plafond):
     faites = {json.loads(l)["id"] for l in chemin.read_text(encoding="utf-8").splitlines()} if chemin.exists() else set()
     qs = [q for q in qs if q.id_of_question not in faites and (DOSSIER / "recherche" / f"{q.id_of_question}.json").exists()]
     for i in range(0, len(qs), 5):
-        if depense() + 0.55 > plafond:
+        if depense() + 0.13 * len(qs[i:i + 5]) > plafond:
             print(f"Plafond proche ({depense():.2f} $) : arrêt, {len(qs) - i} questions non faites.")
             break
         lot = qs[i:i + 5]
