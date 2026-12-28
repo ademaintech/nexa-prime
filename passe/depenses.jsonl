@@ -3,3 +3,4 @@
 {"etape": "estimer", "total": 4.050707299999999, "directs": {"anthropic": 1.20456, "openai": 1.286358}, "compte": true}
 {"etape": "chercher", "total": 0.052313700000000005, "directs": {"anthropic": 0.0, "openai": 0.0}}
 {"etape": "estimer", "total": 1.0492523, "directs": {"anthropic": 0.323686, "openai": 0.308216}}
+{"etape": "estimer", "total": 2.9597887000000003, "directs": {"anthropic": 0.837768, "openai": 1.029692}}
