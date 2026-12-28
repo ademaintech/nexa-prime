@@ -4,6 +4,7 @@ sans que la réponse puisse fuiter.
 
   python banc_passe.py chercher --plafond 0.5    dossiers d'époque (archives)
   python banc_passe.py estimer  --plafond 4.5    les 6 estimations du bot
+  python banc_passe.py estimer --apres --plafond 2    pareil, avec les améliorations
 
 La recherche web du bot ne sait pas s'arrêter à une date : elle donnerait la
 réponse. On la remplace par des sources qui, elles, ont une date vérifiable, et
@@ -247,6 +248,25 @@ Resolution criteria: {criteres}
 """
 
 
+SEULEMENT_ARCHIVES = ("\n\nUse ONLY the archived material below, not your memory. Quote its figures exactly; "
+                      "say what is missing.\n\n<material>\n")
+APRES = False  # True : avec les améliorations (deuxième tour, nombre d'abord)
+
+
+async def fouiller(client, plan, fin, secours=""):
+    textes = lambda cle, n: [str(x) for x in (plan.get(cle) or [])][:n]  # noqa: E731
+    blocs = await asyncio.gather(*[presse(client, r, fin) for r in textes("news", 6) or [secours] if r])
+    titres = sorted({(d, t) for b in blocs for d, t in b}, reverse=True)
+    wikis = [w for w in await asyncio.gather(*[wikipedia(client, t, fin) for t in textes("wikipedia", 3)]) if w]
+    pages = [p for p in await asyncio.gather(*[archive(client, u, fin) for u in textes("pages", 4)]) if p]
+    return titres, pages, wikis
+
+
+def matiere_de(titres, pages, wikis) -> str:
+    return ("NEWS HEADLINES (date, headline - source)\n" + "\n".join(f"{d:%Y-%m-%d} {t}" for d, t in titres)
+            + "\n\n" + "\n\n".join(pages + wikis))
+
+
 class OracleDate(Oracle):
     async def _run_individual_question(self, question):
         quand.set(question.open_time)
@@ -256,7 +276,52 @@ class OracleDate(Oracle):
 
     async def run_research(self, question):
         chemin = DOSSIER / "recherche" / f"{question.id_of_question}.json"
-        return json.loads(chemin.read_text(encoding="utf-8"))["rapport"]
+        fiche = json.loads(chemin.read_text(encoding="utf-8"))
+        return fiche["rapport2"] if APRES else fiche["rapport"]
+
+
+########################### Deuxième tour, sur archives ###########################
+
+PLAN2 = """You prepare archive searches for a research assistant. Today is {jour}. Read its task below, find what the first round is missing, and answer with JSON only:
+{{"news": [...], "wikipedia": [...], "pages": [...]}}
+- "news": 6 short news search queries (2 to 6 words, no operators) for the missing items that matter most.
+- "wikipedia": up to 3 English Wikipedia page titles. "pages": up to 4 full URLs of official or data pages.
+
+<task>
+{demande}
+</task>
+"""
+
+
+class ChercheurArchives:
+    """Prend la place du chercheur web du deuxième tour : le vrai trouverait la
+    réponse. Il reçoit la vraie consigne du bot et ne lit que des archives."""
+
+    def __init__(self, client, fin):
+        self.client, self.fin, self.titres = client, fin, []
+
+    async def invoke(self, demande):
+        demande = re.sub(r"Today is \d{4}-\d\d-\d\d\.", f"Today is {self.fin:%Y-%m-%d}.", demande)
+        assistant = LlmPlafonne(model=reglages.ASSISTANT, timeout=180, allowed_tries=3, max_tokens=6000)
+        plan = donnees._premier_json(await assistant.invoke(PLAN2.format(jour=f"{self.fin:%Y-%m-%d}", demande=demande)))
+        self.titres, pages, wikis = await fouiller(self.client, plan, self.fin)
+        return await assistant.invoke(demande + SEULEMENT_ARCHIVES + matiere_de(self.titres, pages, wikis) + "\n</material>")
+
+
+async def deuxieme_tour(bot, client, q) -> None:
+    chemin = DOSSIER / "recherche" / f"{q.id_of_question}.json"
+    fiche = json.loads(chemin.read_text(encoding="utf-8"))
+    if "rapport2" in fiche:
+        return
+    chercheur = ChercheurArchives(client, q.open_time)
+    faux = type("Faux", (OracleDate,), {"get_llm": lambda self, *a, **k: chercheur})(
+        publier=False, metaculus_client=ClientLectureSeule())
+    texte = await faux._deuxieme_tour(q, fiche["rapport"])
+    if texte == fiche["rapport"]:
+        raise RuntimeError("deuxième tour vide")
+    fiche |= {"rapport2": texte, "titres2": [f"{d.isoformat()} {t}" for d, t in chercheur.titres]}
+    chemin.write_text(json.dumps(fiche, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"{q.id_of_question} : deuxième tour, {len(chercheur.titres)} titres, +{len(texte) - len(fiche['rapport'])} car.")
 
 
 async def dossier(bot, client, q) -> None:
@@ -270,20 +335,14 @@ async def dossier(bot, client, q) -> None:
     assistant = LlmPlafonne(model=reglages.ASSISTANT, timeout=180, allowed_tries=3, max_tokens=6000)
     plan = donnees._premier_json(await assistant.invoke(PLAN.format(
         jour=f"{fin:%Y-%m-%d}", titre=q.question_text, criteres=q.resolution_criteria)))
-    textes = lambda cle, n: [str(x) for x in (plan.get(cle) or [])][:n]  # noqa: E731
-    recherches = textes("news", 6) or [q.question_text]
-    blocs = await asyncio.gather(*[presse(client, r, fin) for r in recherches])
-    titres = sorted({(d, t) for b in blocs for d, t in b}, reverse=True)
-    wikis = [w for w in await asyncio.gather(*[wikipedia(client, t, fin) for t in textes("wikipedia", 3)]) if w]
-    pages = [p for p in await asyncio.gather(*[archive(client, u, fin) for u in textes("pages", 4)]) if p]
+    titres, pages, wikis = await fouiller(client, plan, fin, q.question_text)
     # TOUJOURS la ligne « Today is » de l'époque dans les consignes du bot.
     chiffres = ""
     try:
         chiffres = await asyncio.wait_for(donnees.rassembler(q, assistant), 90)
     except Exception as e:  # noqa: BLE001
         print(f"données {q.id_of_question} : {type(e).__name__}")
-    matiere = ("NEWS HEADLINES (date, headline - source)\n" + "\n".join(f"{d:%Y-%m-%d} {t}" for d, t in titres)
-               + "\n\n" + "\n\n".join(pages + wikis))
+    matiere = matiere_de(titres, pages, wikis)
     consignes = {
         "Latest news and current status": "Find the most recent and relevant news, and the current status of "
         "everything the resolution criteria depend on. Give dates and sources. Say clearly if the event already "
@@ -295,8 +354,7 @@ async def dossier(bot, client, q) -> None:
     async def rapport(consigne):
         demande = re.sub(r"Today is \d{4}-\d\d-\d\d\.", f"Today is {fin:%Y-%m-%d}.", bot._consigne_recherche(q, consigne))
         return await assistant.invoke(
-            demande + "\n\nUse ONLY the archived material below, not your memory. Quote its figures exactly; "
-            "say what is missing.\n\n<material>\n" + matiere + "\n</material>")
+            demande + SEULEMENT_ARCHIVES + matiere + "\n</material>")
     parties = await asyncio.gather(*[rapport(c) for c in consignes.values()])
     morceaux = [f"## {t}\n{p}" for t, p in zip(consignes, parties)] + ([chiffres] if chiffres else [])
     chemin.parent.mkdir(parents=True, exist_ok=True)
@@ -317,6 +375,8 @@ async def chercher(qs):
         async def une(q):
             async with limite:
                 await dossier(bot, client, q)
+                if isinstance(q, BinaryQuestion):
+                    await deuxieme_tour(bot, client, q)
         for q, r in zip(qs, await asyncio.gather(*[une(q) for q in qs], return_exceptions=True)):
             if isinstance(r, BaseException):
                 print(f"ÉCHEC recherche {q.id_of_question} : {type(r).__name__} {str(r)[:200]}")
@@ -324,11 +384,13 @@ async def chercher(qs):
 
 async def estimer(qs, plafond):
     bot = OracleDate(publier=False, metaculus_client=ClientLectureSeule())
-    chemin = DOSSIER / "previsions.jsonl"
+    chemin = DOSSIER / ("previsions-apres.jsonl" if APRES else "previsions.jsonl")
+    if APRES:
+        qs = [q for q in qs if isinstance(q, BinaryQuestion)]
     faites = {json.loads(l)["id"] for l in chemin.read_text(encoding="utf-8").splitlines()} if chemin.exists() else set()
     qs = [q for q in qs if q.id_of_question not in faites and (DOSSIER / "recherche" / f"{q.id_of_question}.json").exists()]
     for i in range(0, len(qs), 5):
-        if depense() + 0.6 > plafond:
+        if depense() + 0.55 > plafond:
             print(f"Plafond proche ({depense():.2f} $) : arrêt, {len(qs) - i} questions non faites.")
             break
         lot = qs[i:i + 5]
@@ -355,7 +417,10 @@ if __name__ == "__main__":
     a.add_argument("etape", choices=["chercher", "estimer"])
     a.add_argument("--plafond", type=float, required=True)
     a.add_argument("--nombre", type=int, default=999)
+    a.add_argument("--apres", action="store_true", help="avec les améliorations, oui/non seulement")
     a = a.parse_args()
+    APRES = reglages.NOMBRE_D_ABORD = a.apres
+    reglages.DEUXIEME_TOUR = True  # ici, seulement sur archives (étape « chercher »)
     logging.basicConfig(level=logging.WARNING)
     budget = lire_le_budget()
     print(budget.en_clair())
