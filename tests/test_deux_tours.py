@@ -2,6 +2,8 @@
 
 import asyncio
 
+import pytest
+
 import budget
 import main
 import oracle
@@ -17,6 +19,13 @@ from tests.test_oracle import (  # noqa: F401
 )
 
 TITRE = "## Second round"
+
+
+@pytest.fixture(autouse=True)
+def allumes(monkeypatch):
+    """Les deux options sont coupées par défaut : on les allume pour les tester."""
+    monkeypatch.setattr(reglages, "DEUXIEME_TOUR", True)
+    monkeypatch.setattr(reglages, "NOMBRE_D_ABORD", True)
 
 
 def recherches(monde):

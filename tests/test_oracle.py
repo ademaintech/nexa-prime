@@ -240,8 +240,8 @@ def test_gpt_raisonne_davantage():
 def test_deux_recherches_transmises_a_chaque_modele(monde):
     prevoir(question_binaire())
     recherches = [c for m, c in monde.appels if m == reglages.CHERCHEUR]
-    # Deux consignes au premier tour, puis une seule au deuxième.
-    assert len(recherches) == 3 and len(set(recherches)) == 3
+    # Le deuxième tour est coupé par défaut (tests/test_deux_tours.py l'allume).
+    assert len(recherches) == 2 and len(set(recherches)) == 2
     assert all("Resolves Yes\nif it rains." in c for c in recherches)
     for modele, consigne in monde.appels:
         if modele in reglages.PREVISIONNISTES:
