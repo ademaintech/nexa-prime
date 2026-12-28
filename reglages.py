@@ -3,7 +3,32 @@ Les réglages de l'Oracle. C'est le seul fichier à modifier pour changer
 de modèle, de rythme ou de tournoi.
 """
 
+import json
 import os
+from pathlib import Path
+
+# Plafonds des clés Anthropic et OpenAI, en dollars, essais compris. Ces
+# fournisseurs n'ont pas de compteur lisible avec une clé ordinaire : le bot
+# compte lui-même (jetons x PRIX, plus les recherches web) et garde le total
+# dans la branche « compteur » du dépôt. 40 + 20 + 20 = 80 $, soit moins de
+# 100 € tout compris.
+PLAFONDS_DIRECTS = {"anthropic": 20.0, "openai": 20.0}
+
+# Somme mise de côté pour chaque question lancée. C'est volontairement bien plus
+# que le coût attendu (0,15 $) : le bot s'arrête avant le plafond, pas après.
+RESERVE_PAR_QUESTION = 1.0
+
+
+def anthropic_epuise() -> bool:
+    """Vrai s'il reste moins que la réserve d'une question chez Anthropic, d'après
+    le compteur du bot. Compteur illisible : faux, et budget.py arrête tout."""
+    chemin = Path(os.getenv("ORACLE_COMPTEUR", "compteur/depenses.json"))
+    try:
+        depense = float(json.loads(chemin.read_text(encoding="utf-8"))["anthropic"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return PLAFONDS_DIRECTS["anthropic"] - depense < RESERVE_PAR_QUESTION
+
 
 # Chaque modèle de cette liste fait sa propre estimation, sans voir les autres.
 # Trois fabricants différents : ils ne se trompent pas tous de la même façon.
@@ -12,7 +37,11 @@ import os
 # secret est fourni (ANTHROPIC_API_KEY, ou CLAUDE_API_KEY : les workflows
 # passent l'un ou l'autre sous le nom ANTHROPIC_API_KEY), sinon par OpenRouter.
 # Sans clé, rien ne change : le bot ne s'arrête pas faute de clé Anthropic.
-CLAUDE_EN_DIRECT = bool(os.getenv("ANTHROPIC_API_KEY", "").strip())
+# Quand le budget Anthropic ne permet plus une question entière, Claude repasse
+# aussi par OpenRouter, pour ne rater aucune question (CLAUDE_RELAYE).
+CLE_ANTHROPIC = bool(os.getenv("ANTHROPIC_API_KEY", "").strip())
+CLAUDE_RELAYE = CLE_ANTHROPIC and anthropic_epuise()
+CLAUDE_EN_DIRECT = CLE_ANTHROPIC and not CLAUDE_RELAYE
 
 PREVISIONNISTES = [
     "anthropic/claude-sonnet-5-5"
@@ -145,23 +174,12 @@ PRIX = {
 # TVA si elle s'applique. Le reste couvre une baisse de l'euro.
 PLAFOND_DOLLARS = 40.0
 
-# Plafonds des clés Anthropic et OpenAI, en dollars, essais compris. Ces
-# fournisseurs n'ont pas de compteur lisible avec une clé ordinaire : le bot
-# compte lui-même (jetons x PRIX, plus les recherches web) et garde le total
-# dans la branche « compteur » du dépôt. 40 + 20 + 20 = 80 $, soit moins de
-# 100 € tout compris.
-PLAFONDS_DIRECTS = {"anthropic": 20.0, "openai": 20.0}
-
 # Clé à fournir pour chaque fournisseur (Secrets GitHub).
 CLES = {
     "openrouter": "OPENROUTER_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "openai": "OPENAI_API_KEY",
 }
-
-# Somme mise de côté pour chaque question lancée. C'est volontairement bien plus
-# que le coût attendu (0,15 $) : le bot s'arrête avant le plafond, pas après.
-RESERVE_PAR_QUESTION = 1.0
 
 # Zone d'entraînement officielle : une question de chaque type, sans score.
 ZONE_ENTRAINEMENT = "bot-testing-area"

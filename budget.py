@@ -94,11 +94,17 @@ class CompteurDirect:
         if nom not in reglages.PLAFONDS_DIRECTS:
             return
         self.depense[nom] = self.depense.get(nom, 0.0) + montant
+        # Un fournisseur plus utilisé (Anthropic relayé par OpenRouter) garde son
+        # total dans le fichier : sinon son compteur repartirait de zéro.
+        try:
+            tout = {**lire_le_compteur_direct(), **self.depense}
+        except CompteurIllisible:
+            tout = self.depense
         chemin = chemin_du_compteur()
         chemin.parent.mkdir(parents=True, exist_ok=True)
         provisoire = chemin.with_suffix(".tmp")
         provisoire.write_text(
-            json.dumps({k: round(v, 6) for k, v in self.depense.items()}, indent=1),
+            json.dumps({k: round(v, 6) for k, v in tout.items()}, indent=1),
             encoding="utf-8",
         )
         provisoire.replace(chemin)
@@ -257,6 +263,10 @@ class Budget:
             lignes.append(
                 f"Dépensé avant ce réveil : {depense:.2f} $ sur "
                 f"{reglages.PLAFONDS_DIRECTS[nom]:.2f} $ maximum ({nom})."
+            )
+        if reglages.CLAUDE_RELAYE:
+            lignes.append(
+                "Budget Anthropic presque épuisé : Claude passe par OpenRouter."
             )
         return "\n".join(lignes)
 
