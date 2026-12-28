@@ -5,7 +5,8 @@ Il hérite du modèle officiel (FallTemplateBot2026, bibliothèque
 forecasting-tools, licence MIT) et change quatre choses :
   1. deux recherches web complémentaires au lieu d'une, avec la recherche
      web d'Anthropic, limitée à 5 recherches par consigne, plus une
-     troisième par Perplexity ;
+     troisième par Perplexity, une quatrième par GPT, et la lecture directe des
+     pages citées dans la question ;
   2. un modèle d'IA différent pour chaque estimation ;
   3. un garde-fou qui rend toute publication impossible en mode essai ;
   4. un plafond de dépenses (budget.py).
@@ -35,8 +36,9 @@ from forecasting_tools import (
 
 import donnees
 import journal
+import pages
 import reglages
-from budget import LlmPlafonne
+from budget import LlmPlafonne, LlmRechercheGPT
 
 logger = logging.getLogger(__name__)
 
@@ -232,10 +234,23 @@ class Oracle(FallTemplateBot2026):
             if reglages.CHERCHEUR_PERPLEXITY
             else {}
         )
+        recherche_gpt = (
+            {
+                "recherche_gpt": LlmRechercheGPT(
+                    model=reglages.CHERCHEUR_GPT,
+                    timeout=180,
+                    allowed_tries=1,
+                    **reglages.RECHERCHE_GPT,
+                )
+            }
+            if reglages.CHERCHEUR_GPT
+            else {}
+        )
         return {
             "default": previsionnistes["forecaster_1"],
             **previsionnistes,
             **perplexity,
+            **recherche_gpt,
             "researcher": LlmPlafonne(
                 model=reglages.CHERCHEUR,
                 timeout=120,
@@ -280,9 +295,11 @@ class Oracle(FallTemplateBot2026):
                 """,
         }
         async with self._concurrency_limiter:
-            chiffres, perplexity, *resultats = await asyncio.gather(
+            chiffres, perplexity, gpt, citees, *resultats = await asyncio.gather(
                 self._donnees(question),
                 self._perplexity(question),
+                self._recherche_gpt(question),
+                self._pages_citees(question),
                 *[
                     chercheur.invoke(self._consigne_recherche(question, consigne))
                     for consigne in consignes.values()
@@ -306,6 +323,10 @@ class Oracle(FallTemplateBot2026):
             raise RuntimeError("Les deux recherches web ont échoué") from erreurs[0]
         if isinstance(perplexity, str) and perplexity:
             sections.append(f"## Independent search (Perplexity)\n{perplexity}")
+        if isinstance(gpt, str) and gpt:
+            sections.append(f"## Independent search (OpenAI)\n{gpt}")
+        if isinstance(citees, str) and citees:
+            sections.append(citees)
         if isinstance(chiffres, str) and chiffres:
             sections.append(chiffres)
         return await self._deuxieme_tour(question, "\n\n".join(sections))
@@ -341,7 +362,20 @@ class Oracle(FallTemplateBot2026):
 
     async def _perplexity(self, question: MetaculusQuestion) -> str:
         """Recherche en plus, par un autre moteur. Jamais bloquante."""
-        if not reglages.CHERCHEUR_PERPLEXITY:
+        return await self._recherche_en_plus(
+            question, "perplexity", "Perplexity", reglages.CHERCHEUR_PERPLEXITY
+        )
+
+    async def _recherche_gpt(self, question: MetaculusQuestion) -> str:
+        """Recherche en plus, par OpenAI. Jamais bloquante."""
+        return await self._recherche_en_plus(
+            question, "recherche_gpt", "GPT", reglages.CHERCHEUR_GPT
+        )
+
+    async def _recherche_en_plus(
+        self, question: MetaculusQuestion, role: str, nom: str, modele: str | None
+    ) -> str:
+        if not modele:
             return ""
         consigne = """
             Search the web for the facts that matter most to this question:
@@ -353,14 +387,24 @@ class Oracle(FallTemplateBot2026):
         if not reglages.COTES_DES_MARCHES:
             consigne += "Do not report prediction market prices or betting odds.\n"
         try:
-            return await self.get_llm("perplexity", "llm").invoke(
+            return await self.get_llm(role, "llm").invoke(
                 self._consigne_recherche(question, consigne)
             )
         except Exception as erreur:  # noqa: BLE001
             logger.warning(
-                f"Recherche Perplexity en échec : {type(erreur).__name__} : "
+                f"Recherche {nom} en échec : {type(erreur).__name__} : "
                 f"{str(erreur)[:400]}"
             )
+            return ""
+
+    async def _pages_citees(self, question: MetaculusQuestion) -> str:
+        """Les pages nommées dans la question, lues directement. Jamais bloquant."""
+        if not reglages.LIRE_LES_PAGES_CITEES:
+            return ""
+        try:
+            return await pages.rassembler(question, self.get_llm("summarizer", "llm"))
+        except Exception as erreur:  # noqa: BLE001
+            logger.warning(f"Pages citées en échec : {type(erreur).__name__}")
             return ""
 
     async def _donnees(self, question: MetaculusQuestion) -> str:
