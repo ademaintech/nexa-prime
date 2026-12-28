@@ -59,8 +59,9 @@ ce qui tourne est interrompu. Pour repartir, le même bouton avec `reprendre`.
 ## Plafond de dépenses
 
 Trois plafonds, un par fournisseur, essais compris : **40 $** sur OpenRouter,
-**20 $** chez Anthropic, **20 $** chez OpenAI (`reglages.py`). Le bot s'arrête dès
-que l'un d'eux est atteint.
+**20 $** chez Anthropic, **20 $** chez OpenAI (`reglages.py`). S'il reste moins de
+1 $ chez Anthropic, Claude passe tout seul par OpenRouter et le bot continue. Pour
+OpenRouter, voir plus bas.
 
 Anthropic et OpenAI n'ont pas de compteur lisible avec une clé ordinaire : le bot
 calcule lui-même ce qu'il y dépense (jetons x prix de `reglages.py`, plus 0,01 $
